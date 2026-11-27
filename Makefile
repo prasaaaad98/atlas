@@ -266,6 +266,9 @@ demo-c1:       ## offline: battery optimiser on a two-price and a negative-price
 demo-c2:       ## read-only: a month of TB1/TB2/TB4 spreads for DE_LU, ES, SE3 from Atlas's current silver (MONTH=YYYY-MM, default 2026-10)
 	$(PY) scripts/demo_c2.py $(or $(MONTH),2026-10)
 
+demo-c3:       ## own DB + lake: October's real price answers, then perfect-foresight 1h/2h/4h backfill with a worker killed twice; integrity + recompute
+	bash scripts/demo-c3.sh
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 

@@ -340,6 +340,48 @@ SPREAD_INDEX: dict[str, tuple[pl.DataType, bool]] = {
     "source_hash": (pl.String, False),
 }
 
+# gold.sim_dispatch / gold.sim_daily (PHASE_C_PLAN.md §3, C3): the battery schedule per interval
+# and its settled result per day, per spec and foresight mode. Values rounded before writing (MW and
+# MWh to 1e-6, money to 1e-4) so the same inputs give the same bytes. Solve time is NOT stored here
+# (it varies run to run); it goes into the attempt's check metrics instead.
+SIM_DISPATCH: dict[str, tuple[pl.DataType, bool]] = {
+    "market": (pl.String, False),
+    "zone": (pl.String, False),
+    "local_date": (pl.Date, False),
+    "spec_id": (pl.String, False),
+    "foresight": (pl.String, False),          # perfect | persistence | weekday_lag7 | model:<id>
+    "interval_start_utc": (UTC, False),
+    "interval_minutes": (pl.Int16, False),
+    "charge_mw": (pl.Float64, False),
+    "discharge_mw": (pl.Float64, False),
+    "soc_mwh": (pl.Float64, False),           # after the interval
+    "price": (pl.Float64, False),             # the price the schedule was decided on
+    "settle_price": (pl.Float64, False),      # the price it was paid at
+    "methodology_version": (pl.String, False),
+}
+
+SIM_DAILY: dict[str, tuple[pl.DataType, bool]] = {
+    "market": (pl.String, False),
+    "zone": (pl.String, False),
+    "local_date": (pl.Date, False),
+    "spec_id": (pl.String, False),
+    "foresight": (pl.String, False),
+    "revenue": (pl.Float64, False),           # settled: Σ settle_price·(discharge − charge)·Δt
+    "charge_cost": (pl.Float64, False),
+    "discharge_revenue": (pl.Float64, False),
+    "energy_charged_mwh": (pl.Float64, False),
+    "energy_discharged_mwh": (pl.Float64, False),
+    "cycles": (pl.Float64, False),
+    "upper_bound": (pl.Float64, False),       # analytic bound on the decision prices (sorting)
+    "hours_in_day": (pl.Float64, False),
+    "currency": (pl.String, False),
+    "solver_status": (pl.String, False),
+    "used_milp": (pl.Boolean, False),
+    "solver_version": (pl.String, False),
+    "methodology_version": (pl.String, False),
+    "input_snapshot_ids": (pl.String, False),  # content hashes of every input (decision + settlement)
+}
+
 # silver.ancillary_prices (PHASE_AB_PLAN.md §3.3, B4c; ENTSO-E design note 2026-11-27): the plan's
 # columns plus what real ENTSO-E answers need: area_eic (German reserves are published per TSO
 # area), quantity_mw (reserve capacity procured), price_type, doc_status (imbalance final vs

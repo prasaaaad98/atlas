@@ -15,6 +15,7 @@ The security token in requests is never logged (log lines are redacted).
 
 from __future__ import annotations
 
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,10 +33,19 @@ TZ = ZoneInfo(REGISTRY["timezone"])
 NO_DATA = FIXTURES / "DE_LU_future_no_data.xml"
 
 
+# FAKE_ENTSOE_LAKE=<lake root>: serve the newest saved real day-ahead answer for the zone and day
+# from that lake's bronze (bronze/entsoe/day_ahead__<zone>/date=<day>/fetched_at=*/raw.xml), read
+# only, bytes unchanged (demo-c3). Without it, the owner's saved fixtures (demo-b7).
+LAKE = Path(os.environ["FAKE_ENTSOE_LAKE"]) if os.environ.get("FAKE_ENTSOE_LAKE") else None
+
+
 def pick(query: dict) -> Path:
     zone = ZONE_BY_EIC.get((query.get("in_Domain") or [""])[0])
     start = datetime.strptime((query.get("periodStart") or ["000000000000"])[0], "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
     day = (start + timedelta(hours=1)).astimezone(TZ).date().isoformat()  # periodStart is local midnight
+    if LAKE is not None:
+        saved = sorted((LAKE / "bronze" / "entsoe" / f"day_ahead__{(zone or '').lower()}" / f"date={day}").glob("fetched_at=*/raw.xml"))
+        return saved[-1] if zone and saved else NO_DATA
     matches = sorted(p for p in FIXTURES.glob(f"{zone}_{day}_*.xml") if not p.stem.endswith("_A01"))
     return matches[0] if zone and matches else NO_DATA
 
