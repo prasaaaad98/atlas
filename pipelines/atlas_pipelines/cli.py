@@ -934,10 +934,12 @@ def forecast_command(args, lake: str, registry) -> int:
     if args.zone not in market.zones:
         print(f"unknown zone {args.zone!r}; {market.zones}")
         return 2
-    known = {m.model_id: m for m in base.naive_models()}
+    from atlas_pipelines.forecast.models.lear import LEAR
+
+    known = {m.model_id: m for m in [*base.naive_models(), LEAR()]}
     wanted = []
     for name in (x.strip() for x in args.models.split(",") if x.strip()):
-        wanted += list(known) if name == "naive" else [name]
+        wanted += [k for k in known if k.startswith("naive_")] if name == "naive" else [name]
     if any(w not in known for w in wanted):
         print(f"unknown model(s) {[w for w in wanted if w not in known]}; known: {sorted(known)}")
         return 2

@@ -324,6 +324,9 @@ demo-d1:       ## read-only: one real day's point-in-time feature frame (ZONE=DE
 demo-d2:       ## read-only: naive forecasters through the full walk-forward protocol for one zone and fold (ZONE=DE_LU D2_FROM=2024-01-01 D2_TO=2024-03-31): money via the Phase C harness, accuracy, ranges, DM
 	$(ATLAS) forecast backtest --zone $(or $(ZONE),DE_LU) --from $(or $(D2_FROM),2024-01-01) --to $(or $(D2_TO),2024-03-31) --models naive --from-atlas --out reports/forecast/backtests/demo-d2
 
+demo-d3:       ## read-only: LEAR vs the naive baselines, walk-forward with weekly refits on up to 1,092 days of history (ZONE=DE_LU D3_FROM=2024-01-01 D3_TO=2024-03-31); DM tests vs persistence
+	$(ATLAS) forecast backtest --zone $(or $(ZONE),DE_LU) --from $(or $(D3_FROM),2024-01-01) --to $(or $(D3_TO),2024-03-31) --models naive,lear --train-days 1092 --from-atlas --out reports/forecast/backtests/demo-d3
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 

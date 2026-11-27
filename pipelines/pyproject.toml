@@ -35,6 +35,10 @@
 #                               probabilities) and rank correlation in forecast/metrics.py. Owner approved the
 #                               Phase D dependency list 2026-11-27. Rejected: hand-written t CDF (numerical
 #                               code we'd have to verify); statsmodels (larger, only needed if scipy isn't enough).
+#   scikit-learn 1.9.1 (BSD-3-Clause, released 2026-09-10)  Phase D LEAR (ADR-D03): LassoLarsIC per interval
+#                               of the day. Owner approved the Phase D list 2026-11-27. Rejected: importing
+#                               epftoolbox (licence ambiguity, heavy older stack); hand-written LARS (numerical
+#                               code to verify ourselves). Brings joblib and threadpoolctl.
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
@@ -53,6 +57,9 @@ dependencies = [
     "highspy==1.15.1",
     "numpy==2.5.4",
     "scipy==1.18.1",
+    "scikit-learn==1.9.1",
+    "joblib==1.6.0",          # required by scikit-learn; pinned (BSD-3-Clause, 2026-08-31)
+    "threadpoolctl==3.8.0",   # required by scikit-learn; pinned (BSD-3-Clause, 2026-11-05)
 ]
 
 [project.optional-dependencies]
