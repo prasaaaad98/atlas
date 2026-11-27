@@ -49,3 +49,5 @@ test
 
 # Customer and study battery specs (PHASE_C_PLAN.md sec. 3): never committed by default.
 /config/assets/custom/
+# ECB reference rates (C5): local until the owner decides to commit them (ECB reuse needs attribution).
+/pipelines/tests/fixtures/ecb/

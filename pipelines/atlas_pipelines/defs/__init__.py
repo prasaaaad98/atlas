@@ -10,6 +10,7 @@ from atlas_pipelines.core.pipeline import Pipeline
 from atlas_pipelines.defs.calendar import calendar_pipelines
 from atlas_pipelines.defs.demo import demo_pipelines
 from atlas_pipelines.defs.eia import eia_pipelines
+from atlas_pipelines.defs.fx_ecb import fx_pipelines
 from atlas_pipelines.defs.engine_demo import engine_demo_pipelines
 from atlas_pipelines.defs.entsoe_balancing import balancing_pipelines
 from atlas_pipelines.defs.entsoe_gold import gold_pipelines
@@ -22,7 +23,7 @@ from atlas_pipelines.defs.weather import weather_pipelines
 
 
 def build_pipelines(registry: dict[str, Market]) -> dict[str, Pipeline]:
-    pipelines = demo_pipelines(registry) + calendar_pipelines(registry) + engine_demo_pipelines() + eia_pipelines(registry) + price_pipelines(registry) + load_pipelines(registry) + generation_pipelines(registry) + gold_pipelines(registry) + balancing_pipelines(registry) + weather_pipelines(registry) + spread_pipelines(registry) + sim_pipelines(registry)
+    pipelines = demo_pipelines(registry) + calendar_pipelines(registry) + engine_demo_pipelines() + eia_pipelines(registry) + price_pipelines(registry) + load_pipelines(registry) + generation_pipelines(registry) + gold_pipelines(registry) + balancing_pipelines(registry) + weather_pipelines(registry) + spread_pipelines(registry) + sim_pipelines(registry) + fx_pipelines()
     by_name = {p.name: p for p in pipelines}
     if len(by_name) != len(pipelines):
         raise ValueError("duplicate pipeline names")

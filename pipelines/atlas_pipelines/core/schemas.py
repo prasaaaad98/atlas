@@ -382,6 +382,20 @@ SIM_DAILY: dict[str, tuple[pl.DataType, bool]] = {
     "input_snapshot_ids": (pl.String, False),  # content hashes of every input (decision + settlement)
 }
 
+# silver.fx_rates (PHASE_C_PLAN.md §3, C5): ECB euro reference rates exactly as published, one row
+# per published day (no weekend or TARGET-holiday rows: silver is never filled). rate = quote per
+# base (USD per 1 EUR). Key (rate_date, base, quote).
+FX_RATES: dict[str, tuple[pl.DataType, bool]] = {
+    "rate_date": (pl.Date, False),
+    "base": (pl.String, False),
+    "quote": (pl.String, False),
+    "rate": (pl.Float64, False),
+    "obs_status": (pl.String, True),
+    "source_series": (pl.String, False),
+    "fetched_at_utc": (UTC, False),
+    "source_uri": (pl.String, False),
+}
+
 # silver.ancillary_prices (PHASE_AB_PLAN.md §3.3, B4c; ENTSO-E design note 2026-11-27): the plan's
 # columns plus what real ENTSO-E answers need: area_eic (German reserves are published per TSO
 # area), quantity_mw (reserve capacity procured), price_type, doc_status (imbalance final vs

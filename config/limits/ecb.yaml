@@ -1,0 +1,5 @@
+# Politeness limit for the ECB Data Portal API (euro reference rates, C5). Owner approved the source
+# 2026-11-27. One request per month partition; we stay far below any reasonable limit.
+key: ecb
+rpm: 10
+max_concurrency: 1
