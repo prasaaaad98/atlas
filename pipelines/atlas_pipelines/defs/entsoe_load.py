@@ -5,9 +5,12 @@ load (6.1.A) and the day-ahead load forecast (6.1.B) for a zone and day, stores 
 documents in bronze, and writes silver.demand__entsoe_<zone> (actual + forecast vintages).
 Who calls it: defs/__init__.py; tests inject `opener` and `now`.
 Retry rules (outcome classes, CLAUDE.md): network / 5xx (ENTSO-E's gateway answers 599 when it
-times out) / 429 → RetryableTaskError; "no matching data" or an incomplete day before the
-registry's late_after_hours_from_day_end → RetryableTaskError("source_not_ready"); after it,
-blocking. Everything else that fails a check is blocking (won't fix itself).
+times out) / 429 → RetryableTaskError; "no matching data" for a kind before the registry's
+late_after_hours_from_day_end → RetryableTaskError("source_not_ready"); after it the other kind
+publishes (`load_published` warn; blocking only if neither came). Per-series rule (ADR-B10): an
+incomplete actual or forecast is published as sent with `day_complete_<kind>` as a warning, and
+never holds back the other kind; the +1/+2/+7 re-fetches fill it. Everything else that fails a
+check is blocking (won't fix itself).
 Data use: development, testing and internal research only (docs/data/sources/entsoe.md).
 """
 
@@ -105,17 +108,27 @@ def make_load_task(market: Market, zone: str, *, opener=None, now: Callable[[], 
                                                     {"acknowledgement": doc.code, "text": doc.text})]
             df = load.build_silver(doc, kind, market, zone, day, fetched_at, b.materialization.uri, availability)
             cs = load.checks(df, doc, kind, market, zone, day)
-            bad = [c.check_name for c in cs if c.severity == "blocking" and not c.passed]
-            if bad and set(bad) <= set(COMPLETENESS):
-                waiting.append(f"{kind}: incomplete ({df.height} intervals)")
+            bad = {c.check_name for c in cs if c.severity == "blocking" and not c.passed}
+            # Per-series rule (ADR-B10): each kind is its own series. An incomplete one is kept as
+            # sent (missing intervals stay missing; gold blocks exactly those) and recorded as a
+            # warning; re-fetches fill it later. It never holds back the other kind.
+            if bad and bad <= set(COMPLETENESS):
+                cs = [CheckResult(c.check_name, "warn", c.passed, c.metrics) if c.check_name in COMPLETENESS else c
+                      for c in cs]
             results += [CheckResult(f"{c.check_name}_{kind}", c.severity, c.passed, c.metrics) for c in cs]
+            if bad and bad <= set(COMPLETENESS) and df.is_empty():  # a 200 answer without our zone's series
+                waiting.append(f"{kind}: no series for the zone")
+                continue
             frames.append(df)
         if waiting:
             if now() < deadline:
                 raise RetryableTaskError("source_not_ready", f"entsoe load {zone} {ctx.partition_key}: {waiting}",
                                          retry_after_s=1800, materializations=mats, checks=results)
-            return mats, results + [CheckResult("load_published", "blocking", False,
-                                                {"waiting": waiting, "deadline_utc": iso_utc(deadline)})]
+            # Past the deadline: publish what was sent; a document that never came is recorded.
+            results.append(CheckResult("load_published", "blocking" if not frames else "warn", False,
+                                       {"waiting": waiting, "deadline_utc": iso_utc(deadline)}))
+            if not frames:
+                return mats, results
         if any(c.severity == "blocking" and not c.passed for c in results):
             return mats, results
         cur = ctx.resolve_input(f"silver.{ds}", ctx.partition_key)

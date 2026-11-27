@@ -229,3 +229,28 @@ def test_generation_silver_in_an_older_layout_blocks_gold_with_a_named_check(lak
     c = {c["check_name"]: c for c in t.checks}["input_layout_current"]
     assert c["metrics"]["missing_columns"] == {"silver.generation__entsoe_de_lu": ["source_type", "direction", "series_complete"]}
     assert read_pointer(lake, "gold.net_load__entsoe_de_lu", DAY) is None
+
+
+def test_incomplete_actual_load_blocks_only_its_missing_intervals_in_gold(lake, monkeypatch):
+    """Per-series rule for load (ADR-B10): the real actual-load document with its last 16
+    quarter-hours withheld still publishes; gold actual net load is null for exactly those."""
+    monkeypatch.setenv("ENTSOE_TOKEN", TOKEN)
+    text = (FX / f"{STEM}_load_actual.xml").read_text(encoding="utf-8")
+    cut = re.sub(r"(<Period>.*?)<end>2026-11-18T23:00Z</end>", lambda m: m.group(1) + "<end>2026-11-18T19:00Z</end>",
+                 text, count=1, flags=re.S)
+    cut = re.sub(r"<Point>\s*<position>(\d+)</position>.*?</Point>", lambda p: "" if int(p.group(1)) > 80 else p.group(0),
+                 cut, flags=re.S).encode()
+
+    def load_opener(req, timeout):
+        return Resp(cut if "processType=A16" in req.full_url else (FX / f"{STEM}_load_forecast_da.xml").read_bytes())
+
+    def gen_opener(req, timeout):
+        return Resp((FX / f"{STEM}_generation_actual.xml").read_bytes() if "documentType=A75" in req.full_url else REAL)
+    for task in (make_load_task(M, "DE_LU", opener=load_opener, now=lambda: TA, limiter=NOLIMIT),
+                 make_generation_task(M, "DE_LU", opener=gen_opener, now=lambda: TA, limiter=NOLIMIT)):
+        r = run_pipeline(Pipeline("p", "Europe/Brussels", (task,)), DAY, lake)
+        assert r.status == "SUCCEEDED", [(t.task, t.error) for t in r.tasks]
+    nl, _, _ = gold(lake, TA)
+    blocked = nl.filter((pl.col("kind") == "actual") & pl.col("net_load_mw").is_null())
+    assert blocked["interval_start_utc"].to_list() == GAP and set(blocked["missing_inputs"]) == {"demand"}
+    assert nl.filter(pl.col("kind") == "actual").height == 96
