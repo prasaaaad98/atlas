@@ -46,3 +46,6 @@ test
 # Svenska kraftnät (SE3 reserve feed check, 2026-11-27): local until the owner decides to commit
 # the CC BY 4.0 open-data files; Mimer FCR (local_only/) licence unconfirmed.
 /pipelines/tests/fixtures/svk/
+
+# Customer and study battery specs (PHASE_C_PLAN.md sec. 3): never committed by default.
+/config/assets/custom/

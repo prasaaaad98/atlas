@@ -15,6 +15,16 @@
 #                               0.109 skipped: under two weeks old when pinned (2026-11-26).
 #   python-dateutil 2.9.0.post0 (BSD-3-Clause / Apache-2.0)  required by holidays; pinned for reproducibility.
 #   pytest 9.2.0   (MIT)        Tests. unittest rejected: more boilerplate for table tests.
+#   highspy 1.15.1 (MIT)        Phase C battery LP/MILP (ADR-C01), called with plain arrays behind
+#                               sim/solver.py. Modelling layers (linopy, Pyomo, CVXPY) rejected: a
+#                               framework for a problem small enough to write as arrays; a hand DP
+#                               can't take the cycle cap + binary mode (kept as the test oracle).
+#                               1.16.0 skipped: under three weeks old when pinned (2026-11-27).
+#   numpy 2.5.4    (BSD-3-Clause and others)  required by highspy; pinned for reproducibility.
+#                               2.5.5 skipped: under two weeks old (2026-11-27).
+#   hypothesis 6.170.15 (MPL-2.0, dev only)  property tests of the simulator's invariants on
+#                               random price series (PHASE_C_PLAN.md sec. 5.1). Hand-rolled random
+#                               loops rejected: no shrinking to a minimal failing case.
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
@@ -30,10 +40,12 @@ dependencies = [
     "tzdata==2026.6",
     "holidays==0.108",
     "python-dateutil==2.9.0.post0",
+    "highspy==1.15.1",
+    "numpy==2.5.4",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==9.2.0"]
+dev = ["pytest==9.2.0", "hypothesis==6.170.15"]
 
 [tool.setuptools.packages.find]
 include = ["atlas_pipelines*"]
