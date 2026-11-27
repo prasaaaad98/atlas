@@ -54,6 +54,35 @@ entsoe:
     ES: 10YES-REE------0
     SE3: 10Y1001A1001A46L
 
+  # Phase D neighbour zones (PHASE_D_PLAN.md §3; owner D0 decision 9, 2026-11-27): interconnected
+  # bidding zones whose day-ahead prices up to D-1 may become features. EIC codes from ENTSO-E's
+  # official area code list (Y_eicCodes.csv, eepublicdownloads.blob.core.windows.net/cio-lio/csv,
+  # downloaded 2026-11-27; type "Bidding Zone", status Active). NOT zones of this market: no series
+  # rule yet, no pipelines. Each gets its series rule from real fixtures (make fixture-entsoe-neighbours)
+  # before any ingest. tz: PT is WET and FI is EET (own delivery-day boundaries; to resolve with
+  # the fixtures); CH is outside SDAC (Swiss day-ahead auction), so its price is a separate market.
+  neighbours:
+    DE_LU: [FR, NL, BE, AT, PL, CZ, DK1, DK2, CH, NO2, SE4]
+    ES: [FR, PT]
+    SE3: [SE2, SE4, NO1, DK1, FI]
+  neighbour_zones:
+    AT: {eic: 10YAT-APG------L, tz: Europe/Vienna}
+    BE: {eic: 10YBE----------2, tz: Europe/Brussels}
+    CH: {eic: 10YCH-SWISSGRIDZ, tz: Europe/Zurich, note: "not in SDAC"}
+    CZ: {eic: 10YCZ-CEPS-----N, tz: Europe/Prague}
+    DK1: {eic: 10YDK-1--------W, tz: Europe/Copenhagen}
+    DK2: {eic: 10YDK-2--------M, tz: Europe/Copenhagen}
+    FI: {eic: 10YFI-1--------U, tz: Europe/Helsinki}
+    FR: {eic: 10YFR-RTE------C, tz: Europe/Paris}
+    NL: {eic: 10YNL----------L, tz: Europe/Amsterdam}
+    NO1: {eic: 10YNO-1--------2, tz: Europe/Oslo}
+    NO2: {eic: 10YNO-2--------T, tz: Europe/Oslo}
+    PL: {eic: 10YPL-AREA-----S, tz: Europe/Warsaw}
+    PT: {eic: 10YPT-REN------W, tz: Europe/Lisbon}
+    SE2: {eic: 10Y1001A1001A45N, tz: Europe/Stockholm}
+    SE4: {eic: 10Y1001A1001A47J, tz: Europe/Stockholm}
+  neighbour_eic_source: "ENTSO-E Y_eicCodes.csv (official EIC area codes), downloaded 2026-11-27"
+
   # Phase C (PHASE_C_PLAN.md; owner C0 answers 2026-11-27). publishing_lag_days: a delivery day's
   # index publishes D+2 at the earliest (Q11). input_wait_hours_from_day_end: our retry policy for
   # a missing silver input, not an ENTSO-E commitment (like the load/balancing publication rules).

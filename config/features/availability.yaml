@@ -27,10 +27,7 @@ inputs:
     basis: same as da_prices_own_zone
     status: sourced
     available_for: []         # list approved by the owner 2026-11-27; zones join once in the registry and backfilled
-    neighbours:               # owner-approved 2026-11-27 (D0 decision 9): interconnected bidding zones
-      DE_LU: [FR, NL, BE, AT, PL, CZ, DK1, DK2, CH, NO2, SE4]
-      ES: [FR, PT]
-      SE3: [SE2, SE4, NO1, DK1, FI]
+    neighbours: registry entsoe.neighbours   # owner-approved 2026-11-27 (D0 decision 9); EICs in entsoe.neighbour_zones
 
   load_forecast_da:
     source: entsoe            # A65 / processType A01, silver load (forecast vintage)

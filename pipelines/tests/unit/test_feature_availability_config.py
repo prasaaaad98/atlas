@@ -63,3 +63,19 @@ def test_every_source_has_a_commercial_use_flag_and_open_meteo_is_false():
     used = {spec["source"] for spec in CFG["inputs"].values() if spec["status"] != "excluded"}
     assert used <= set(srcs)
     assert srcs["openmeteo_single_runs"]["commercial_use"] is False
+
+
+def test_neighbour_mapping_lives_in_the_registry_with_sourced_eics():
+    """D0 decision 9: neighbours come from the registry (not this file). Every listed neighbour has
+    an EIC (from ENTSO-E's official code list) and a valid time zone, and none is a zone of the market
+    (no pipeline ingests it until its series rule is set from real fixtures)."""
+    from zoneinfo import ZoneInfo
+    m = load_registry(REPO / "config" / "markets")["entsoe"]
+    sec = m.raw["entsoe"]
+    assert CFG["inputs"]["da_prices_neighbours"]["neighbours"].startswith("registry entsoe.neighbours")
+    assert set(sec["neighbours"]) == set(m.zones)
+    listed = {z for zs in sec["neighbours"].values() for z in zs}
+    assert listed == set(sec["neighbour_zones"]) and not listed & set(m.zones)
+    for z, spec in sec["neighbour_zones"].items():
+        assert len(spec["eic"]) == 16 and ZoneInfo(spec["tz"]), z
+    assert "Y_eicCodes.csv" in sec["neighbour_eic_source"]

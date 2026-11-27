@@ -572,8 +572,12 @@ def fetch_fixture_entsoe(args, registry) -> int:
     from atlas_pipelines.sources.entsoe import day_ahead as da
 
     market = registry["entsoe"]
-    if args.zone not in market.zones or not args.label:
-        print(f"--zone must be one of {market.zones} and --label is required")
+    neighbours = ((market.raw or {}).get("entsoe") or {}).get("neighbour_zones") or {}
+    if (args.zone not in market.zones and args.zone not in neighbours) or not args.label:
+        print(f"--zone must be one of {market.zones} or a neighbour {sorted(neighbours)}, and --label is required")
+        return 2
+    if args.zone in neighbours and (getattr(args, "data", None) or "prices") != "prices":
+        print("neighbour zones: prices only (Phase D features)")
         return 2
     token = os.environ.get("ENTSOE_TOKEN")
     if not token:
@@ -588,7 +592,12 @@ def fetch_fixture_entsoe(args, registry) -> int:
         return 1
     limiter = RateLimiter(load_limit("entsoe", config.REPO_ROOT / "config" / "limits").rpm)
     item = getattr(args, "data", None) or "prices"
-    if item == "prices":
+    if item == "prices" and args.zone in neighbours:
+        # Neighbour zone (Phase D): same A44 request, EIC from the registry's neighbour list, the
+        # day window in Europe/Brussels (the delivery-day rule per zone is settled from these fixtures).
+        query = {**da.request_params(market, market.zones[0], day), "in_Domain": neighbours[args.zone]["eic"],
+                 "out_Domain": neighbours[args.zone]["eic"]}
+    elif item == "prices":
         query = da.request_params(market, args.zone, day)
     else:
         from atlas_pipelines.sources.entsoe import requests as er

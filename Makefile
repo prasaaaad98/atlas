@@ -234,6 +234,11 @@ fixture-entsoe-fundamentals: ## OWNER-RUN (network, ENTSOE_TOKEN): load + genera
 	  $(ATLAS) fetch-fixture entsoe --zone $$z --date $${dl%%:*} --data $$d --label $${dl##*:}_$$d || true; \
 	done; done; done
 
+fixture-entsoe-neighbours: ## OWNER-RUN (network, ENTSOE_TOKEN): day-ahead price fixtures for the 15 Phase D neighbour zones: a normal day, both DST days, the 15-min switch day
+	@for z in FR NL BE AT PL CZ DK1 DK2 CH NO2 SE4 PT SE2 NO1 FI; do for dl in 2026-11-18:normal 2026-03-29:spring_dst 2025-10-26:fall_dst 2025-10-01:first_15min; do \
+	  $(ATLAS) fetch-fixture entsoe --zone $$z --date $${dl%%:*} --label $${dl##*:} || true; \
+	done; done
+
 fixture-entsoe-a01: ## OWNER-RUN (network, ENTSOE_TOKEN): re-fetch ES fixtures with contract type A01
 	$(ATLAS) fetch-fixture entsoe --zone ES --date 2026-11-18 --label normal_A01
 	$(ATLAS) fetch-fixture entsoe --zone ES --date 2025-09-30 --label last_hourly_A01
