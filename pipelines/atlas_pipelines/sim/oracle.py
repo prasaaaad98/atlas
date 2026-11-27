@@ -39,10 +39,10 @@ def _steps(x: float, step: float) -> tuple[int, bool]:
 
 def aligned(prices_len: int, interval_minutes, spec, step: float) -> bool:
     dt = np.asarray(interval_minutes, dtype=float) / 60.0
-    rate, eta, E = spec.max_rate_mw, spec.round_trip_efficiency, spec.energy_mwh
+    rate, eta_c, eta_d, E = spec.max_rate_mw, spec.eta_charge, spec.eta_discharge, spec.energy_mwh
     vals = [spec.soc_min_frac * E, spec.soc_max_frac * E, spec.soc_start_frac * E, spec.soc_end_frac * E]
     for h in set(dt.tolist()):
-        vals += [rate * h, eta * rate * h]
+        vals += [rate * h / eta_d, eta_c * rate * h]   # stored-energy limits of one interval
     return len(dt) == prices_len and all(_steps(v, step)[1] for v in vals)
 
 
@@ -51,7 +51,7 @@ def dp_value(prices, interval_minutes, spec, step: float = 0.01, extra_hurdle: f
     Returns (value, energy discharged on one optimal path)."""
     p = np.asarray(prices, dtype=float)
     dt = np.asarray(interval_minutes, dtype=float) / 60.0
-    eta, rate, E = spec.round_trip_efficiency, spec.max_rate_mw, spec.energy_mwh
+    eta, eta_d, rate, E = spec.eta_charge, spec.eta_discharge, spec.max_rate_mw, spec.energy_mwh
     hurdle = spec.min_spread_per_mwh + spec.degradation_cost_per_mwh + extra_hurdle
     lo, _ = _steps(spec.soc_min_frac * E, step)
     hi, _ = _steps(spec.soc_max_frac * E, step)
@@ -63,7 +63,7 @@ def dp_value(prices, interval_minutes, spec, step: float = 0.01, extra_hurdle: f
     dis = np.zeros(n)               # discharged MWh along the best path into each level
     for t in range(len(p)):
         k_up = min(_steps(eta * rate * dt[t], step)[0], n - 1)   # stored-energy steps reachable by charging
-        k_dn = min(_steps(rate * dt[t], step)[0], n - 1)
+        k_dn = min(_steps(rate * dt[t] / eta_d, step)[0], n - 1)    # stored steps; grid MWh = steps × η_d
         k = np.arange(max(k_up, k_dn) + 1)
         # Charge: level j comes from j − k (k = 0 is "stay"). Window row j, column i holds
         # value[j − k_up + i], i.e. k = k_up − i.
@@ -72,8 +72,8 @@ def dp_value(prices, interval_minutes, spec, step: float = 0.01, extra_hurdle: f
         up = up - (p[t] * k[:k_up + 1] * step / eta)[::-1]
         # Discharge: level j comes from j + k. Window row j, column i holds value[j + i], k = i.
         dn = sliding_window_view(np.concatenate([value, np.full(k_dn, -np.inf)]), k_dn + 1)
-        dn_d = sliding_window_view(np.concatenate([dis, np.zeros(k_dn)]), k_dn + 1) + k[:k_dn + 1] * step
-        dn = dn + (p[t] - hurdle) * k[:k_dn + 1] * step
+        dn_d = sliding_window_view(np.concatenate([dis, np.zeros(k_dn)]), k_dn + 1) + k[:k_dn + 1] * step * eta_d
+        dn = dn + (p[t] - hurdle) * k[:k_dn + 1] * step * eta_d
         iu, idn = np.argmax(up, axis=1), np.argmax(dn, axis=1)
         rows = np.arange(n)
         bu, bd = up[rows, iu], dn[rows, idn]

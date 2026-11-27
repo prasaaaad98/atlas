@@ -53,3 +53,14 @@ def test_lp_relaxation_is_never_below_our_milp_on_a_negative_price_day():
     prices = [-50.0] * 12 + [-5.0] * 12
     r = crosscheck.check_day(prices, [60] * 24, TWO_H)
     assert pypsa_check.solve_value(prices, [60] * 24, TWO_H) >= r["lp_value"] - crosscheck.TOL_EUR
+
+
+@needs_pypsa
+def test_split_efficiency_matches_lp():
+    """`split` maps to efficiency_store = efficiency_dispatch = √η (RWTH 0.9025 = 0.95²)."""
+    import numpy as np
+    spec = replace(TWO_H, spec_id="t-split", efficiency_applied_on="split", round_trip_efficiency=0.9025)
+    prices = list(np.round(np.random.default_rng(5).normal(60, 40, 24), 2))
+    assert pypsa_check.storage_unit_kwargs(spec)["efficiency_dispatch"] == pytest.approx(0.95)
+    assert pypsa_check.solve_value(prices, [60] * 24, spec) == pytest.approx(
+        crosscheck.check_day(prices, [60] * 24, spec)["lp_value"], abs=crosscheck.TOL_EUR)

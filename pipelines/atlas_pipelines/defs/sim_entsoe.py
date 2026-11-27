@@ -44,6 +44,9 @@ def representative_specs(root=None) -> list:
     specs = [load_spec(p) for p in sorted(Path(root).glob("*.yaml"))]
     if not specs:
         raise ValueError(f"no representative specs in {root}")
+    split = [s.spec_id for s in specs if s.efficiency_applied_on != "charge"]
+    if split:  # owner Q2: the index puts all losses on charging; `split` is for custom runs only
+        raise ValueError(f"representative specs must use efficiency_applied_on: charge, not {split}")
     return specs
 
 

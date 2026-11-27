@@ -8,7 +8,8 @@ Who calls it: the C3/C4 Atlas tasks, the C6 custom runs, tests, `make demo-c1`.
 
 Model (PHASE_C_PLAN.md §4.1), interval t of Δt_t hours (60 or 15 min from the registry; DST days
 have 23/25 hours):
-  s_t = s_{t-1} + η·c_t·Δt_t − d_t·Δt_t,  s_0 = start, s_T = end,  soc_min ≤ s_t ≤ soc_max
+  s_t = s_{t-1} + η_c·c_t·Δt_t − d_t·Δt_t/η_d,  s_0 = start, s_T = end,  soc_min ≤ s_t ≤ soc_max
+  (η_c = η, η_d = 1 for `charge`, the index; η_c = η_d = √η for `split` custom runs; c, d grid-side)
   0 ≤ c_t, d_t ≤ min(power, grid)·availability;  Σ d_t·Δt_t ≤ cycle cap (energy discharged)
   maximise Σ p_t·(d_t − c_t)·Δt_t − (min_spread + degradation)·d_t·Δt_t − tie-break
 Invariants: after `solve_day` no interval has both c_t > EPS and d_t > EPS (LP first; a binary
@@ -58,7 +59,7 @@ def build_model(prices: Sequence[float], interval_minutes: Sequence[int], spec: 
     if T == 0 or not np.isfinite(p).all():
         raise ValueError("prices must be a non-empty list of finite numbers")
     dt = _dt_hours(interval_minutes, T)
-    eta, rate, E = spec.round_trip_efficiency, spec.max_rate_mw, spec.energy_mwh
+    eta_c, eta_d, rate, E = spec.eta_charge, spec.eta_discharge, spec.max_rate_mw, spec.energy_mwh
     hurdle = spec.min_spread_per_mwh + spec.degradation_cost_per_mwh
     C, D, S, U = 0, T, 2 * T, 3 * T
     n = 4 * T if binary_mode else 3 * T
@@ -77,8 +78,8 @@ def build_model(prices: Sequence[float], interval_minutes: Sequence[int], spec: 
 
     rows, rl, ru = [], [], []
     s0 = spec.soc_start_frac * E
-    for t in range(T):  # SoC balance: s_t − s_{t−1} − η·Δt·c_t + Δt·d_t = 0  (s_0 is a constant)
-        cols, vals = [S + t, C + t, D + t], [1.0, -eta * dt[t], dt[t]]
+    for t in range(T):  # SoC balance: s_t − s_{t−1} − η_c·Δt·c_t + Δt·d_t/η_d = 0  (s_0 is a constant)
+        cols, vals = [S + t, C + t, D + t], [1.0, -eta_c * dt[t], dt[t] / eta_d]
         rhs = 0.0
         if t == 0:
             rhs = s0
@@ -117,27 +118,28 @@ def solve_day(prices: Sequence[float], interval_minutes: Sequence[int], spec: Ba
 
 def analytic_upper_bound(prices: Sequence[float], interval_minutes: Sequence[int], spec: BatterySpec) -> float:
     """Revenue bound with time order and SoC limits removed (a relaxation, so ≥ the optimum):
-    sell the best-priced discharge volume, buy the cheapest charge volume, each MWh discharged
-    needing 1/η MWh charged, up to the cycle cap; the start − end SoC difference is free energy
-    (or a required purchase). Computed by sorting, independently of the solver."""
+    sell the best-priced discharge volume, buy the cheapest charge volume, each grid MWh sold
+    needing 1/η grid MWh bought (η = round trip, however split), up to the cycle cap; the start − end
+    SoC difference is free stored energy (or a required purchase), converted at η_d (η_c).
+    Computed by sorting, independently of the solver."""
     p = np.asarray(prices, dtype=float)
     dt = _dt_hours(interval_minutes, len(p))
-    eta, rate = spec.round_trip_efficiency, spec.max_rate_mw
+    eta, eta_c, eta_d, rate = spec.round_trip_efficiency, spec.eta_charge, spec.eta_discharge, spec.max_rate_mw
     cap = spec.discharge_cap_mwh(float(dt.sum()))
     sell = sorted(([float(p[i]), rate * dt[i]] for i in range(len(p))), key=lambda x: -x[0])
     buy = sorted(([float(p[i]), rate * dt[i]] for i in range(len(p))), key=lambda x: x[0])
     free = (spec.soc_start_frac - spec.soc_end_frac) * spec.energy_mwh  # MWh that may leave unpaid
     total, si, bi = 0.0, 0, 0
     while free < -1e-12 and bi < len(buy):            # must end fuller than it started: buy the gap
-        take = min(buy[bi][1], -free / eta)
-        total -= buy[bi][0] * take; buy[bi][1] -= take; free += take * eta
+        take = min(buy[bi][1], -free / eta_c)
+        total -= buy[bi][0] * take; buy[bi][1] -= take; free += take * eta_c
         if buy[bi][1] <= 1e-12:
             bi += 1
     while free > 1e-12 and si < len(sell) and cap > 1e-12:  # surplus energy: sell at the best prices
-        take = min(sell[si][1], free, cap)
+        take = min(sell[si][1], free * eta_d, cap)
         if sell[si][0] <= 0:
             break
-        total += sell[si][0] * take; sell[si][1] -= take; free -= take; cap -= take
+        total += sell[si][0] * take; sell[si][1] -= take; free -= take / eta_d; cap -= take
         if sell[si][1] <= 1e-12:
             si += 1
     while si < len(sell) and bi < len(buy) and cap > 1e-12:  # pair best sell with cheapest buy

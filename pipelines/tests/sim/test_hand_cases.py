@@ -100,7 +100,7 @@ def test_same_inputs_same_schedule_in_this_process_and_another():
 @pytest.mark.parametrize("change,msg", [
     ({"round_trip_efficiency": 1.2}, "round_trip_efficiency"),
     ({"soc_start_frac": 1.5}, "soc_min"),
-    ({"efficiency_applied_on": "both"}, "charge"),
+    ({"efficiency_applied_on": "both"}, "split"),
     ({"max_cycles_per_day": 0}, "max_cycles"),
     ({"unexpected": 1}, "unknown"),
 ])

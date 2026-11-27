@@ -4,8 +4,10 @@ Why it exists: every simulated revenue depends on a handful of asset numbers. Th
 versioned config (representative specs move only with the methodology version, ADR-C02/C05), and
 an impossible spec must fail loudly before any solve, never produce a number.
 Who calls it: sim/optimise.py, the C3+ Atlas tasks, the C6 custom-run CLI, tests.
-Invariants: energy = power × duration; 0 ≤ soc_min ≤ start, end ≤ soc_max ≤ 1; 0 < η ≤ 1 applied
-on charging (owner Q2); cycle cap > 0, scaled by the local day's length when the spec says so
+Invariants: energy = power × duration; 0 ≤ soc_min ≤ start, end ≤ soc_max ≤ 1; 0 < η ≤ 1, applied
+on charging (`charge`, owner Q2: the index and its representative specs) or split as √η on charge
+and √η on discharge (`split`, custom and benchmark runs only, e.g. RWTH 0.9025 = 0.95², Chalmers
+0.93/0.93); cycle cap > 0, scaled by the local day's length when the spec says so
 (owner Q7: 1.5 × 23/24 on spring-forward, × 25/24 on fall-back).
 """
 
@@ -54,6 +56,16 @@ class BatterySpec:
         return self.power_mw * self.duration_h
 
     @property
+    def eta_charge(self) -> float:
+        """Stored MWh per grid MWh charged."""
+        return self.round_trip_efficiency if self.efficiency_applied_on == "charge" else self.round_trip_efficiency ** 0.5
+
+    @property
+    def eta_discharge(self) -> float:
+        """Grid MWh per stored MWh discharged (1.0 when all losses sit on charging)."""
+        return 1.0 if self.efficiency_applied_on == "charge" else self.round_trip_efficiency ** 0.5
+
+    @property
     def max_rate_mw(self) -> float:
         """Charge and discharge limit: the smaller of rated power and grid limit, times availability."""
         return min(self.power_mw, self.grid_limit_mw) * self.availability
@@ -84,8 +96,8 @@ def from_dict(raw: dict, where: str = "spec") -> BatterySpec:
         raise SpecError(f"{where}: numeric fields must be numbers")
     if not isinstance(s.cycle_cap_scales_with_day_length, bool) or not s.spec_id:
         raise SpecError(f"{where}: spec_id and cycle_cap_scales_with_day_length (true/false) are required")
-    if s.efficiency_applied_on != "charge":
-        raise SpecError(f"{where}: efficiency_applied_on must be 'charge' (owner decision Q2, 2026-11-27)")
+    if s.efficiency_applied_on not in ("charge", "split"):
+        raise SpecError(f"{where}: efficiency_applied_on must be 'charge' (owner Q2; the index) or 'split' (custom runs)")
     checks = [
         (s.power_mw > 0 and s.duration_h > 0 and s.grid_limit_mw > 0, "power, duration and grid limit must be > 0"),
         (0 < s.round_trip_efficiency <= 1, "round_trip_efficiency must be in (0, 1]"),

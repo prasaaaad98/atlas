@@ -3,6 +3,7 @@
 Why it exists: PHASE_C_PLAN.md §5.3: map conventions explicitly so the simulator and PyPSA
 describe the same battery the same way; Phase E's fundamentals model reuses `storage_unit_kwargs`.
   our 88% applied on charging  -> efficiency_store = η, efficiency_dispatch = 1.0
+  `split` (custom runs)        -> efficiency_store = efficiency_dispatch = √η
   energy = power × duration    -> p_nom = rate, max_hours = energy ÷ rate (= duration at full availability)
   50% SoC at each day's start  -> state_of_charge_initial = soc_start × energy, cyclic_state_of_charge = False
   end SoC rule                 -> state_of_charge_set on the last snapshot (set by the caller per horizon)
@@ -29,8 +30,8 @@ def storage_unit_kwargs(spec) -> dict:
     if spec.soc_min_frac != 0 or spec.capacity_fade_per_year != 0 or spec.augmentation != "none":
         raise ValueError(f"{spec.spec_id}: soc_min > 0, capacity fade and augmentation are not mapped")
     rate, E = spec.max_rate_mw, spec.energy_mwh
-    return {"p_nom": rate, "max_hours": E / rate, "efficiency_store": spec.round_trip_efficiency,
-            "efficiency_dispatch": 1.0, "state_of_charge_initial": spec.soc_start_frac * E,
+    return {"p_nom": rate, "max_hours": E / rate, "efficiency_store": spec.eta_charge,
+            "efficiency_dispatch": spec.eta_discharge, "state_of_charge_initial": spec.soc_start_frac * E,
             "cyclic_state_of_charge": False, "marginal_cost": spec.min_spread_per_mwh + spec.degradation_cost_per_mwh}
 
 
