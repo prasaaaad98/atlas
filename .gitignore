@@ -43,3 +43,6 @@ test
 # Open-Meteo: owner decision 2026-11-26, internal testing only, never on GitHub
 # (docs/data/sources/openmeteo.md). The B4 golden tests skip without them (e.g. in CI).
 /pipelines/tests/fixtures/openmeteo/
+# Svenska kraftnät (SE3 reserve feed check, 2026-11-27): local until the owner decides to commit
+# the CC BY 4.0 open-data files; Mimer FCR (local_only/) licence unconfirmed.
+/pipelines/tests/fixtures/svk/

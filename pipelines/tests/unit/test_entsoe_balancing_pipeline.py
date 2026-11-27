@@ -103,17 +103,27 @@ def test_no_data_is_retried_while_recent_then_the_rest_publishes(lake, monkeypat
     assert (c["severity"], c["passed"]) == ("warn", False)
 
 
-def test_se3_unit_is_sourced_but_its_feed_scaling_stays_flagged(lake, monkeypatch):
-    """Owner 2026-11-27: SE3's hourly convention is sourced; ENTSO-E feed scaling unconfirmed
-    until numerical reconciliation. The day publishes; unit_confirmed warns for SE3 only."""
+def test_se3_unit_is_sourced_and_its_feed_scaling_confirmed(lake, monkeypatch):
+    """Owner 2026-11-27: SE3's hourly convention is sourced; feed scaling confirmed by the numerical
+    check against Svenska kraftnät (tests/golden/test_svk_se3_reserve_reconciliation.py)."""
     monkeypatch.setenv("ENTSOE_TOKEN", TOKEN)
     if not all((FX / f"SE3_2026-11-18_normal_{i}.zip").exists() for i in ("reserves_daily", "imbalance_prices")):
         pytest.skip("SE3 balancing fixtures are local-only")
     r = run(lake, "SE3", datetime(2026, 11, 27, tzinfo=UTC), [])
     assert r.status == "SUCCEEDED", r.tasks[0].error
     c = {c["check_name"]: c for c in r.tasks[0].checks}
-    assert (c["unit_confirmed"]["severity"], c["unit_confirmed"]["passed"]) == ("warn", False)
-    assert c["unit_confirmed"]["metrics"]["reserves"]["feed_scaling"] == "unconfirmed"
+    assert c["unit_confirmed"]["passed"] and c["unit_confirmed"]["metrics"]["reserves"]["feed_scaling"] == "confirmed"
     df = silver(lake, "SE3")
     assert set(df.filter(df["product"].str.contains("capacity"))["unit"]) == {"EUR/MW per hour"}
     assert set(df.filter(df["product"].str.contains("capacity"))["interval_minutes"]) == {60}
+
+
+def test_an_unconfirmed_feed_scaling_or_unit_warns():
+    from atlas_pipelines.defs.entsoe_balancing import balancing_section, unit_status
+    sec = balancing_section(M)
+    assert unit_status(sec, "SE3", {"reserves", "imbalance"}).passed
+    for change in ({"feed_scaling": "unconfirmed"}, {"status": "unconfirmed"}):
+        bad = {**sec, "units": {**sec["units"], "reserves": {**sec["units"]["reserves"],
+                                                              "SE3": {**sec["units"]["reserves"]["SE3"], **change}}}}
+        c = unit_status(bad, "SE3", {"reserves"})
+        assert (c.severity, c.passed) == ("warn", False), change

@@ -93,12 +93,15 @@ entsoe:
                 source: "ENTSO-E DDD v3r4 sec. 3.13.1, pp. 78-79"}
         ES: {unit: "EUR/MW per 15-min ISP", interval_minutes: 15, status: sourced,
              source: "ENTSO-E DDD v3r4 sec. 3.13.1, pp. 78-79"}
-        # The Swedish hourly capacity-market convention is sourced (owner, 2026-11-27). Still open:
-        # whether ENTSO-E's SE3 feed values carry that convention unscaled; confirmed only by a
-        # numerical reconciliation against Svenska kraftnät's published prices.
+        # The Swedish hourly capacity-market convention is sourced (owner, 2026-11-27). Feed scaling
+        # confirmed numerically 2026-11-27: ENTSO-E SE3 prices and volumes equal Svenska kraftnät's
+        # published capacity prices (open data, CC BY 4.0) in every overlapping hour of 2026-11-18,
+        # 2026-03-29 and 2025-10-26 (mFRR up/down, aFRR down, FCR-N both rounds); no factor.
+        # tests/golden/test_svk_se3_reserve_reconciliation.py. Not compared: FCR prices after
+        # 2026-06-11 (no FCR open data; Mimer volumes match, its price is a national average).
         SE3: {unit: "EUR/MW per hour", interval_minutes: 60, status: sourced,
               source: "Swedish hourly capacity market convention (owner, 2026-11-27)",
-              feed_scaling: unconfirmed}
+              feed_scaling: confirmed}
     # Our retry policy, not an ENTSO-E commitment: an answer with no data is retried until this
     # many hours after the local day ends.
     publication: {late_after_hours_from_day_end: 48, status: assumed}
