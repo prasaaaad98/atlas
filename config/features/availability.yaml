@@ -1,0 +1,96 @@
+# Feature availability rules (PHASE_D_PLAN.md §3, ADR-D01). Version 1, D0 draft 2026-11-27.
+#
+# The rule: a value may be used for delivery day D only if it was available before
+#   as_of = the day-ahead gate closure on D-1 (registry: entsoe products.DAM.gate_closure_local, 12:00 CET/CEST).
+# Live runs use the recorded first-seen time in bronze (fetched_at). History uses the rule below,
+# marked `assumed` until first-seen times measured live confirm it (`measured`). `available_for`
+# lists the zones where the input may be used as a feature; an empty list means "not yet".
+#
+# Status values: sourced (from a cited publication rule), assumed (our documented assumption),
+# measured (confirmed by our own first-seen times), excluded (not used in v1).
+# D1 builds the loader and the harness check; this file is the single source of the rules.
+version: 1
+as_of: {rule: gate_closure_d_minus_1, registry_key: "entsoe.products.DAM.gate_closure_local"}
+
+inputs:
+  da_prices_own_zone:
+    source: entsoe            # gold/silver day-ahead prices
+    rule: {kind: published_day_before, latest_delivery_day_offset: -1}   # prices up to D-1
+    basis: "SDAC results for D-1 are published on D-2 after its 12:00 gate closure (methodology vbi-1 uses the later, conservative 'known at the start of the delivery day')"
+    status: sourced
+    available_for: [DE_LU, ES, SE3]
+    never: "D's own prices: they are the target"
+
+  da_prices_neighbours:
+    source: entsoe
+    rule: {kind: published_day_before, latest_delivery_day_offset: -1}
+    basis: same as da_prices_own_zone
+    status: sourced
+    available_for: []         # neighbour zones are not in the registry or the lake yet (D0 decision)
+    neighbours:               # proposal, owner to confirm: interconnected bidding zones
+      DE_LU: [FR, NL, BE, AT, PL, CZ, DK1, DK2, CH, NO2, SE4]
+      ES: [FR, PT]
+      SE3: [SE2, SE4, NO1, DK1, FI]
+
+  load_forecast_da:
+    source: entsoe            # A65 / processType A01, silver load (forecast vintage)
+    rule: {kind: before_gate_closure_by_regulation, hours_before_gate_closure: 2}
+    basis: "Reg. 543/2013 Art. 6.1.b, quoted in ENTSO-E Detailed Data Descriptions v1r4: 'published no later than two hours before the gate closure of the day-ahead market ... and be updated when significant changes occur' (>= 10% change in one MTU)"
+    status: assumed           # by rule; no first-seen time before gate closure recorded yet (D0 note)
+    available_for: [DE_LU, ES, SE3]
+    revision_risk: "the API serves the latest version; a >=10% update published after gate closure would leak into history. Measure with the pre-gate-closure probes (D0 note) before trusting history."
+
+  wind_solar_forecast_da:
+    source: entsoe            # A69 / processType A01 (day-ahead), not A40 intraday
+    rule: {kind: first_seen_before_as_of}
+    basis: "Reg. 543/2013 Art. 14.1.d (ENTSO-E DDD v1r4): 'published no later than 18.00 Brussels time, one day before actual delivery', i.e. after gate closure; updated during intraday (at least once at 08.00)"
+    status: assumed
+    available_for: []         # by rule NOT available at as_of; a zone joins only when probes show publication before gate closure
+    fallback: own_wind_solar_from_weather   # owner Q3 default
+
+  net_load_da:
+    source: derived           # load forecast - wind forecast - solar forecast
+    rule: {kind: all_inputs_available, inputs: [load_forecast_da, wind_solar_forecast_da]}
+    status: assumed
+    available_for: []         # follows wind_solar_forecast_da
+
+  weather_forecast:
+    source: openmeteo_single_runs   # ECMWF IFS HRES 9 km by init time (ADR-D02)
+    rule: {kind: model_run, run_init_utc: "00:00", run_day_offset: -1, publication_delay_hours: 6}
+    basis: "Open-Meteo Single Runs docs (read 2026-11-27): IFS archive from 2024-03-14; a 00 UTC global run is generally accessible from about 04-06 UTC. 00 UTC + 6 h is before as_of in winter (11:00 UTC) and summer (10:00 UTC)."
+    status: assumed
+    history_start: 2024-03-14
+    available_for: [DE_LU, ES, SE3]
+    forbidden_sources: [openmeteo_historical_forecast, openmeteo_archive, era5]   # stitched runs / actual weather
+
+  calendar:
+    source: registry          # silver.calendar: interval of day, weekday, month, holidays, DST flags
+    rule: {kind: always}
+    status: sourced
+    available_for: [DE_LU, ES, SE3]
+
+  gas_carbon:
+    source: none
+    rule: {kind: excluded}
+    status: excluded          # TTF/EUA: no data rights (Phase B deferral); D0 lists free proxies to test later
+    available_for: []
+
+  generation_outages:
+    source: entsoe
+    rule: {kind: first_seen_before_as_of}
+    status: excluded          # optional in v1, not ingested yet
+    available_for: []
+
+  cross_border_capacity:
+    source: entsoe_or_jao
+    rule: {kind: first_seen_before_as_of}
+    status: excluded          # optional in v1, not ingested yet
+    available_for: []
+
+# Rights per feature source (PHASE_D_PLAN.md §3, §14). The serving layer's publishing gate refuses
+# public output from any model that used a source with commercial_use: false.
+feature_sources:
+  entsoe: {commercial_use: unknown, note: "internal research only until the owner checks ENTSO-E and exchange terms (Phase C publishing gate)"}
+  openmeteo_single_runs: {commercial_use: false, note: "free API is non-commercial only (open-meteo.com/en/terms); paid plan or self-hosting before any sale (owner Q7)"}
+  registry: {commercial_use: true}
+  derived: {commercial_use: inherit}
