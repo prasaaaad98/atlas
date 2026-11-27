@@ -321,6 +321,9 @@ c8-reports:    ## OWNER-RUN after the report backfill: copy the current monthly 
 demo-d1:       ## read-only: one real day's point-in-time feature frame (ZONE=DE_LU DAY=2026-11-20), each input's known_at vs as_of, and the leakage guard refusing D's own prices
 	$(PY) scripts/demo_d1.py $(or $(LAKE_ROOT),lake) $(or $(ZONE),DE_LU) $(or $(DAY),2026-11-20)
 
+demo-d2:       ## read-only: naive forecasters through the full walk-forward protocol for one zone and fold (ZONE=DE_LU D2_FROM=2024-01-01 D2_TO=2024-03-31): money via the Phase C harness, accuracy, ranges, DM
+	$(ATLAS) forecast backtest --zone $(or $(ZONE),DE_LU) --from $(or $(D2_FROM),2024-01-01) --to $(or $(D2_TO),2024-03-31) --models naive --from-atlas --out reports/forecast/backtests/demo-d2
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 

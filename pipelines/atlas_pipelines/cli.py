@@ -125,6 +125,18 @@ def main(argv: list[str] | None = None) -> int:
     sm_.add_argument("--from-atlas", action="store_true", help="read prices through Atlas's current pointers")
     sm_.add_argument("--out", default=None, help="output folder (default reports/studies/<spec>_<zone>_<from>_<to>)")
     sm_.add_argument("--public", action="store_true", help="mark the summary public: refused unless the zone passes the publishing gate")
+    fb = sub.add_parser("forecast", help="Phase D: walk-forward backtest (decide on the forecast, settle at actual prices)")
+    fb.add_argument("action", choices=["backtest"])
+    fb.add_argument("--zone", required=True)
+    fb.add_argument("--from", dest="date_from", required=True, help="first test day")
+    fb.add_argument("--to", dest="date_to", required=True, help="last test day")
+    fb.add_argument("--folds", type=int, default=1)
+    fb.add_argument("--models", default="naive", help="comma list; 'naive' = naive_persistence,naive_weekday_lag7")
+    fb.add_argument("--train-days", type=int, default=365)
+    fb.add_argument("--retrain-every", type=int, default=7, help="days between refits (owner Q1: weekly)")
+    fb.add_argument("--reference", default="naive_persistence", help="DM-test reference model (LEAR once D3 lands)")
+    fb.add_argument("--from-atlas", action="store_true", help="read through Atlas's current pointers")
+    fb.add_argument("--out", default=None)
     ir = sub.add_parser("internal-report", help="C8: copy the current monthly cross-market report to reports/internal/")
     ir.add_argument("--month", nargs="+", required=True, help="YYYY-MM (one or more)")
     ir.add_argument("--from-atlas", action="store_true", help="use Atlas's current pointers (ATLAS_URL)")
@@ -179,6 +191,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "sim":
         return sim_command(args, lake, registry)
+
+    if args.cmd == "forecast":
+        return forecast_command(args, lake, registry)
 
     if args.cmd == "internal-report":
         return internal_report_command(args, lake)
@@ -903,3 +918,61 @@ def fetch_fixture_openmeteo_run(args, registry) -> int:
     meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"saved {body_path} ({len(res.body)} bytes)")
     return 0 if res.outcome == "succeeded" else 1
+
+
+def forecast_command(args, lake: str, registry) -> int:
+    """Phase D backtest: walk-forward folds for one zone; writes parquet tables + summary.md (internal)."""
+    from datetime import date
+    from pathlib import Path
+
+    from atlas_pipelines.defs.sim_entsoe import representative_specs
+    from atlas_pipelines.forecast import base, walkforward
+    from atlas_pipelines.forecast.folds import make_folds
+    from atlas_pipelines.forecast.lakeio import LakeReader, atlas_index
+
+    market = registry["entsoe"]
+    if args.zone not in market.zones:
+        print(f"unknown zone {args.zone!r}; {market.zones}")
+        return 2
+    known = {m.model_id: m for m in base.naive_models()}
+    wanted = []
+    for name in (x.strip() for x in args.models.split(",") if x.strip()):
+        wanted += list(known) if name == "naive" else [name]
+    if any(w not in known for w in wanted):
+        print(f"unknown model(s) {[w for w in wanted if w not in known]}; known: {sorted(known)}")
+        return 2
+    specs = representative_specs()
+    reader = LakeReader(lake, market, args.zone, atlas_index() if args.from_atlas else None)
+    folds = make_folds(date.fromisoformat(args.date_from), date.fromisoformat(args.date_to), args.folds)
+    results = [walkforward.run_fold([known[w] for w in wanted], f, reader.day_data, specs, market, args.zone,
+                                    train_days=args.train_days, retrain_every=args.retrain_every) for f in folds]
+    import polars as pl
+    res = walkforward.BacktestResult(*(pl.concat([getattr(r, k) for r in results if not getattr(r, k).is_empty()],
+                                                 how="diagonal_relaxed") if any(not getattr(r, k).is_empty() for r in results)
+                                       else pl.DataFrame() for k in ("forecasts", "eval_daily", "sim_daily")),
+                                     [s for r in results for s in r.skipped])
+    card = walkforward.scorecard(res, {s.spec_id: s.power_mw for s in specs}, args.reference)
+    out = Path(args.out or Path("reports") / "forecast" / "backtests" / f"{args.zone}_{args.date_from}_{args.date_to}")
+    out.mkdir(parents=True, exist_ok=True)
+    for name, df in (("forecasts", res.forecasts), ("eval_daily", res.eval_daily), ("sim_daily", res.sim_daily),
+                     ("scorecard", card)):
+        if not df.is_empty():
+            df.write_parquet(out / f"{name}.parquet")
+    cols = ["fold", "model_id", "days", "capture_1h", "capture_2h", "capture_4h", "uplift_eur_mw_yr_2h", "mae", "rmse",
+            "mae_top10", "crps", "coverage50", "coverage90", "rank_corr", "dm_mae_p_better", "dm_money_p_better"]
+    lines = [f"# Backtest {args.zone} {args.date_from}..{args.date_to} ({len(folds)} fold(s))", "",
+             "**Internal: not for distribution (ENTSO-E-derived).** Decide on the forecast median, settle at actual "
+             f"prices (Phase C harness); capture = realistic / perfect foresight; DM p-values vs {args.reference} "
+             "(one-sided, model better). Inputs with availability status 'assumed' are backtest assumptions (ADR-D01).", "",
+             "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+    for r in card.iter_rows(named=True):
+        cells = []
+        for c in cols:
+            v = r.get(c)
+            cells.append("-" if v is None else (f"{v:.3f}" if isinstance(v, float) else str(v)))
+        lines.append("| " + " | ".join(cells) + " |")
+    lines += ["", f"## Skipped ({len(res.skipped)})", ""] + [f"- {x}" for x in res.skipped[:40]]
+    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+    print(f"written: {out}")
+    return 0 if not card.is_empty() else 1

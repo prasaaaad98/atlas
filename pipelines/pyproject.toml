@@ -31,6 +31,10 @@
 #                               because it brings ~40 packages (pandas, xarray, dask, pyarrow, geopandas, ...);
 #                               the full set is pinned in pipelines/constraints-pypsa.txt (transitive releases
 #                               before 2026-11-13). Rejected: adding it to dev (would change the main test env).
+#   scipy 1.18.1 (BSD-3-Clause, released 2026-08-21)  Phase D: Diebold-Mariano test (Student-t tail
+#                               probabilities) and rank correlation in forecast/metrics.py. Owner approved the
+#                               Phase D dependency list 2026-11-27. Rejected: hand-written t CDF (numerical
+#                               code we'd have to verify); statsmodels (larger, only needed if scipy isn't enough).
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
@@ -48,6 +52,7 @@ dependencies = [
     "python-dateutil==2.9.0.post0",
     "highspy==1.15.1",
     "numpy==2.5.4",
+    "scipy==1.18.1",
 ]
 
 [project.optional-dependencies]
