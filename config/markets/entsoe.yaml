@@ -61,6 +61,11 @@ entsoe:
     publishing_lag_days: 2
     input_wait_hours_from_day_end: 48
     input_wait_status: assumed
+    # When a delivery day's prices count as known, for realistic-mode history (ADR-C04): at 00:00
+    # local of that day. Later than the truth (SDAC publishes on D-1 after the 12:00 gate closure),
+    # so it can only hide information. assumed until the 14-day run measures publication times.
+    price_known_at: delivery_day_start_local
+    price_known_at_status: assumed
 
   # Total load (B4a; sources/entsoe/load.py). Requests: sources/entsoe/requests.py (official guide).
   load:

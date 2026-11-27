@@ -5,7 +5,7 @@
 #   1. Its own database (atlas_demo_c3) and lake (bin/demo-c3); the real ones are not touched.
 #   2. A local fake ENTSO-E serves October 2026's real day-ahead answers from the real lake's bronze,
 #      unchanged (FAKE_ENTSOE_LAKE); prices_entsoe_daily is backfilled for October into the demo lake.
-#   3. sim_perfect_entsoe_daily (1h/2h/4h) is backfilled for October with 3 workers; one worker is
+#   3. sim_entsoe_daily (1h/2h/4h) is backfilled for October with 3 workers; one worker is
 #      killed (kill -9) twice while tasks run. Lost attempts are re-run (at-least-once execution);
 #      each partition ends with one current, fenced materialization.
 #   4. Prints DE_LU's daily 2h revenue, the month sum and annualised value per spec, every attempt's
@@ -42,7 +42,7 @@ trap 'kill "${W[@]}" $SERVER $FAKEPID 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -sf "$ATLAS_URL/healthz" >/dev/null && break; sleep 0.2; done
 $ATLAS limits sync | sed 's/ {.*//'
 $ATLAS register prices_entsoe_daily
-$ATLAS register sim_perfect_entsoe_daily
+$ATLAS register sim_entsoe_daily
 start_worker() { $ATLAS worker --worker-id "w$1" --lease-seconds 10 > "$LAKE/w$1.log" 2>&1 & W[$1]=$!; }
 for w in 1 2 3; do start_worker $w; done
 sleep 3
@@ -60,13 +60,17 @@ BF=$($ATLAS backfill prices_entsoe_daily --from "$FROM" --to "$TO" --max-concurr
 wait_backfill "$BF"
 $ATLAS backfill-status "$BF" | grep -E '"Succeeded"|"Failed"' | tr -d ' ,' | paste -sd' '
 
-echo "== 2. perfect-foresight runs for $FROM..$TO; worker w1 killed twice mid-run"
-BF=$($ATLAS backfill sim_perfect_entsoe_daily --from "$FROM" --to "$TO" --max-concurrent 6 | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p')
+echo "== 2. battery runs (perfect + persistence + weekday_lag7) for $FROM..$TO; worker w1 killed twice mid-run"
+BF=$($ATLAS backfill sim_entsoe_daily --from "$FROM" --to "$TO" --max-concurrent 6 | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p')
 for k in 1 2; do sleep 2; kill -9 "${W[1]}" 2>/dev/null && echo "killed w1 (kill -9)"; sleep 1; start_worker 1; done
 wait_backfill "$BF"
 $ATLAS backfill-status "$BF" | grep -E '"Succeeded"|"Failed"' | tr -d ' ,' | paste -sd' '
 $PSQL -c "SELECT a.worker_id, a.status, a.outcome, count(*) FROM task_attempts a JOIN workflow_runs r ON r.id=a.run_id
-          WHERE r.pipeline_name='sim_perfect_entsoe_daily' GROUP BY 1,2,3 ORDER BY 1,2"
+          WHERE r.pipeline_name='sim_entsoe_daily' GROUP BY 1,2,3 ORDER BY 1,2"
 
 echo "== 3. results, integrity and recompute"
 "$PY" scripts/demo_c3_report.py "$LAKE" "$FROM" "$TO"
+if [ "${1:-}" = "c4" ]; then
+  echo "== 4. realistic mode (C4): decide on a forecast known at gate closure, paid at actual prices"
+  "$PY" scripts/demo_c4_report.py "$LAKE" "$FROM" "$TO"
+fi

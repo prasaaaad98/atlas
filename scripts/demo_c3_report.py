@@ -19,7 +19,7 @@ import polars as pl  # noqa: E402
 from atlas_pipelines.cli import atlas_pointers  # noqa: E402
 from atlas_pipelines.core.hashing import sha256_file  # noqa: E402
 from atlas_pipelines.core.markets import load_registry  # noqa: E402
-from atlas_pipelines.defs.sim_perfect import representative_specs  # noqa: E402
+from atlas_pipelines.defs.sim_entsoe import representative_specs  # noqa: E402
 from atlas_pipelines.sim import run  # noqa: E402
 from atlas_pipelines.worker import AtlasClient, urllib_send  # noqa: E402
 
@@ -38,10 +38,10 @@ for z in m.zones:
         s = ptrs.get((f"silver.power_prices__entsoe_{z.lower()}", d.isoformat()))
         if not g or not s:
             continue
-        daily = pl.read_parquet(lake / g["uri"])
+        daily = pl.read_parquet(lake / g["uri"]).filter(pl.col("foresight") == "perfect")
         silver = pl.read_parquet(lake / s["uri"])
         _, again, _ = run.run_day(silver, silver, specs, "perfect", d, len(m.intervals("DAM", d)), [s["content_hash"]])
-        mismatch += not daily.equals(again)
+        mismatch += not daily.drop("input_snapshot_ids").equals(again.drop("input_snapshot_ids"))
         rows.append(daily)
 y = pl.concat(rows)
 print(f"zone-days with gold: {y.select('zone', 'local_date').unique().height} of {len(days) * len(m.zones)}; "

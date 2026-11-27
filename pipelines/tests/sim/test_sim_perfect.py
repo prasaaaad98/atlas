@@ -18,7 +18,7 @@ import pytest
 from atlas_pipelines.core.manifest import read_pointer
 from atlas_pipelines.core.pipeline import Pipeline
 from atlas_pipelines.core.runner import run_pipeline
-from atlas_pipelines.defs.sim_perfect import make_perfect_task, representative_specs
+from atlas_pipelines.defs.sim_entsoe import make_sim_task, representative_specs
 from atlas_pipelines.sim import optimise, run
 from sim_helpers import M, PRICE_DAYS, price_day, put_silver, silver_of
 
@@ -28,8 +28,8 @@ NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
 def go(lake, zone, day, now=NOW):
-    task = make_perfect_task(M, zone, now=lambda: now)
-    return run_pipeline(Pipeline("sim_perfect_entsoe_daily", "Europe/Brussels", (task,)), str(day), lake)
+    task = make_sim_task(M, zone, now=lambda: now, forecasters=())  # perfect foresight only (C3 scope)
+    return run_pipeline(Pipeline("sim_entsoe_daily", "Europe/Brussels", (task,)), str(day), lake)
 
 
 def gold(lake, kind, zone, day):

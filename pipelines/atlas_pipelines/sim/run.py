@@ -4,7 +4,7 @@ Why it exists: the unit of work behind gold.sim_dispatch and gold.sim_daily. It 
 price series and settles on another (identical for perfect foresight; a forecast vs actual in C4),
 checks every invariant the index relies on (PHASE_C_PLAN.md §4.5), and returns rounded rows so the
 same inputs always give the same bytes. Runner-agnostic: no Atlas imports.
-Who calls it: defs/sim_perfect.py (C3), the C4 realistic harness, C6 custom runs, tests.
+Who calls it: sim/harness.py (perfect + realistic, defs/sim_entsoe.py), C6 custom runs, tests.
 Invariants (blocking checks): the day is complete (every interval the registry expects, one
 resolution, no gaps); every solve optimal; SoC within bounds and back to the end rule; power and
 cycle cap respected; never charging and discharging at once; perfect-foresight revenue ≥ 0 and
