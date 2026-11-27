@@ -260,6 +260,9 @@ ingest-entsoe-fundamentals: ## OWNER-RUN (network, ENTSOE_TOKEN): load + generat
 	$(ATLAS) run generation_entsoe_daily --partition $(FROM) --to $(TO)
 	$(ATLAS) catalog
 
+demo-c1:       ## offline: battery optimiser on a two-price and a negative-price day (schedule, SoC, revenue, MILP fallback)
+	$(PY) scripts/demo_c1.py
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 
