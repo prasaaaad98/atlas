@@ -39,6 +39,11 @@
 #                               of the day. Owner approved the Phase D list 2026-11-27. Rejected: importing
 #                               epftoolbox (licence ambiguity, heavy older stack); hand-written LARS (numerical
 #                               code to verify ourselves). Brings joblib and threadpoolctl.
+#   lightgbm 4.7.0 (MIT, released 2026-07-18)  Phase D main model (ADR-D04): quantile regression, one
+#                               booster per quantile, deterministic=True, one thread. Owner approved the Phase D
+#                               list 2026-11-27. Rejected: XGBoost/CatBoost (no advantage for this tabular task
+#                               worth a second stack); sklearn HistGradientBoosting (slower quantile fits, fewer
+#                               determinism controls).
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
@@ -60,6 +65,7 @@ dependencies = [
     "scikit-learn==1.9.1",
     "joblib==1.6.0",          # required by scikit-learn; pinned (BSD-3-Clause, 2026-08-31)
     "threadpoolctl==3.8.0",   # required by scikit-learn; pinned (BSD-3-Clause, 2026-11-05)
+    "lightgbm==4.7.0",
 ]
 
 [project.optional-dependencies]

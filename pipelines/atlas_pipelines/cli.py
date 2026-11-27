@@ -134,7 +134,8 @@ def main(argv: list[str] | None = None) -> int:
     fb.add_argument("--models", default="naive", help="comma list; 'naive' = naive_persistence,naive_weekday_lag7")
     fb.add_argument("--train-days", type=int, default=365)
     fb.add_argument("--retrain-every", type=int, default=7, help="days between refits (owner Q1: weekly)")
-    fb.add_argument("--reference", default="naive_persistence", help="DM-test reference model (LEAR once D3 lands)")
+    fb.add_argument("--reference", default="naive_persistence", help="DM-test reference model (e.g. lear)")
+    fb.add_argument("--seeds", default="0", help="lgbm: comma list of seeds, one model per seed (plan: 5 seeds)")
     fb.add_argument("--from-atlas", action="store_true", help="read through Atlas's current pointers")
     fb.add_argument("--out", default=None)
     ir = sub.add_parser("internal-report", help="C8: copy the current monthly cross-market report to reports/internal/")
@@ -935,11 +936,18 @@ def forecast_command(args, lake: str, registry) -> int:
         print(f"unknown zone {args.zone!r}; {market.zones}")
         return 2
     from atlas_pipelines.forecast.models.lear import LEAR
+    from atlas_pipelines.forecast.models.lgbm_q import LGBMQuantile
 
-    known = {m.model_id: m for m in [*base.naive_models(), LEAR()]}
+    seeds = [int(x) for x in args.seeds.split(",") if x.strip()]
+    known = {m.model_id: m for m in [*base.naive_models(), LEAR(), *(LGBMQuantile(seed=s) for s in seeds)]}
     wanted = []
     for name in (x.strip() for x in args.models.split(",") if x.strip()):
-        wanted += [k for k in known if k.startswith("naive_")] if name == "naive" else [name]
+        if name == "naive":
+            wanted += [k for k in known if k.startswith("naive_")]
+        elif name == "lgbm":
+            wanted += [k for k in known if k.startswith("lgbm_q_s")]
+        else:
+            wanted.append(name)
     if any(w not in known for w in wanted):
         print(f"unknown model(s) {[w for w in wanted if w not in known]}; known: {sorted(known)}")
         return 2
@@ -973,6 +981,11 @@ def forecast_command(args, lake: str, registry) -> int:
             v = r.get(c)
             cells.append("-" if v is None else (f"{v:.3f}" if isinstance(v, float) else str(v)))
         lines.append("| " + " | ".join(cells) + " |")
+    seeded = card.filter(pl.col("model_id").str.starts_with("lgbm_q_s")) if not card.is_empty() else card
+    if seeded.height > 1:
+        for fold, g in seeded.group_by("fold"):
+            lines += ["", f"Seed spread {fold[0]} (lgbm_q, {g.height} seeds): capture_2h mean {g['capture_2h'].mean():.3f} "
+                          f"sd {g['capture_2h'].std():.4f}; MAE mean {g['mae'].mean():.3f} sd {g['mae'].std():.4f}"]
     lines += ["", f"## Skipped ({len(res.skipped)})", ""] + [f"- {x}" for x in res.skipped[:40]]
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
