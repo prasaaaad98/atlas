@@ -1,7 +1,7 @@
 """Virtual-battery index for one zone and month: daily and monthly values, bands, EUR and USD (C5).
 
 Why it exists: turns gold.sim_daily rows into the published series (PHASE_C_PLAN.md §4.4;
-methodology vbi-0, owner answers 2026-11-27):
+methodology vbi-1, owner answers 2026-11-27):
   - upper band = perfect foresight; lower band = ONE naive forecaster per zone, spec and month,
     fixed by rule before results (Q6): the one with the higher realistic revenue over the 90 days
     before the month, counting only days where both forecasters have a result; persistence while
@@ -26,7 +26,7 @@ import polars as pl
 from atlas_pipelines.core.schemas import INDEX_DAILY, INDEX_MONTHLY, schema_check
 from atlas_pipelines.core.task import CheckResult
 
-METHODOLOGY_VERSION = "vbi-0"
+METHODOLOGY_VERSION = "vbi-1"   # methodology v1 (docs/methodology/virtual-battery-index-v1.md); v0 was the C0 draft
 LOWER_CANDIDATES = ("persistence", "weekday_lag7")
 WINDOW_DAYS = 90
 MAX_FX_GAP_DAYS = 7   # longest normal ECB gap is a 4-day Easter weekend; more means missing data

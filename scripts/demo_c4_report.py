@@ -57,4 +57,4 @@ for z in m.zones:
         perf = y.filter((pl.col("foresight") == "perfect") & pl.col("local_date").is_in(list(days)))["revenue"].sum()
         real = y.filter(pl.col("foresight") == f)["revenue"].sum()
         print(f"  {z:<6} {f:<13} days {len(days):>2}  perfect {perf:9.2f}  realistic {real:9.2f}  capture {real / perf:6.1%}")
-print("(ENTSO-E-derived; internal research only; methodology vbi-0 draft; DA arbitrage only)")
+print("(ENTSO-E-derived; internal research only; methodology vbi-1; DA arbitrage only)")

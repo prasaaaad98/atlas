@@ -53,4 +53,4 @@ for prod in spreads.PRODUCTS:
     vals = {z: [v[prod] for v in table[z].values()] for z in m.zones}
     print(f"  {prod.upper()}  " + "".join(f"{z}: {sum(v)/len(v):7.2f} ({len(v)}/{len(days)} days)   " if v else f"{z}: -   "
                                        for z, v in vals.items()))
-print("(ENTSO-E-derived: internal research only; methodology vbi-0 draft)")
+print("(ENTSO-E-derived: internal research only; methodology vbi-1)")

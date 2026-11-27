@@ -25,7 +25,7 @@ from atlas_pipelines.sim import optimise
 from atlas_pipelines.sim.battery import BatterySpec
 from atlas_pipelines.sim.settle import settle
 
-METHODOLOGY_VERSION = "vbi-0"
+METHODOLOGY_VERSION = "vbi-1"   # methodology v1 (docs/methodology/virtual-battery-index-v1.md); v0 was the C0 draft
 TOL = 1e-6
 
 

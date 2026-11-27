@@ -105,7 +105,7 @@ def test_pipeline_builds_gold_from_current_silver_byte_identically(lake):
     assert r.status == "SUCCEEDED", [(t.task, t.error) for t in r.tasks]
     first = read_pointer(lake, "gold.spread_index__entsoe_de_lu", str(day))
     gold = pl.read_parquet(Path(lake) / first["uri"])
-    assert gold.height == 3 and set(gold["hours_in_day"]) == {25} and set(gold["methodology_version"]) == {"vbi-0"}
+    assert gold.height == 3 and set(gold["hours_in_day"]) == {25} and set(gold["methodology_version"]) == {spreads.METHODOLOGY_VERSION} == {"vbi-1"}
     assert run(lake, zone, day).status == "SUCCEEDED"
     assert read_pointer(lake, "gold.spread_index__entsoe_de_lu", str(day))["content_hash"] == first["content_hash"]
 

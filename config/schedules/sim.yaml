@@ -1,0 +1,50 @@
+# Phase C schedules: spreads, battery runs, ECB rates, index and the monthly internal report.
+# Applied with (OWNER-RUN, only after every worker runs code that knows these pipelines: an old
+# worker fails an unknown task permanently, and `limits sync` must have added the ecb key):
+#   python -m atlas_pipelines schedules apply config/schedules/sim.yaml
+# History before `start` comes from backfills (docs/walkthroughs/c7.md / c8.md).
+# Times are our operating choices. Publishing lag D-2 (registry entsoe.simulation, owner Q11): the
+# daily runs build the day before yesterday, when its day-ahead prices have long been published
+# and the realistic forecasters' history (known at D-1 12:00) is in silver. The index rebuilds
+# the current month every day and the finished month once more 3 days after it ended (its last
+# D-2 days arrive on the 1st and 2nd); the report runs on the 5th for the previous month.
+version: 1
+schedules:
+  spread_index_entsoe_daily:
+    why: TB1/TB2/TB4 for the day before yesterday from current silver (C2)
+    cron: "0 10 * * *"
+    tz: Europe/Brussels
+    offset_days: -2
+    catchup: true
+    start: 2026-11-28
+  sim_entsoe_daily:
+    why: perfect-foresight and naive realistic battery runs, 1h/2h/4h, for the day before yesterday (C3/C4)
+    cron: "15 10 * * *"
+    tz: Europe/Brussels
+    offset_days: -2
+    catchup: true
+    start: 2026-11-28
+  fx_ecb_monthly:
+    why: ECB USD-per-EUR reference rates, current month rebuilt daily after the ~16:00 CET publication; finished month once more after 7 days (C5)
+    cron: "30 17 * * *"
+    tz: Europe/Brussels
+    grain: month
+    catchup: true
+    start: 2026-11-01
+    refetch_after_days: [7]
+  index_entsoe_monthly:
+    why: virtual-battery index for the current month (partial, complete = false) daily; finished month rebuilt 3 days after it ended (C5)
+    cron: "0 11 * * *"
+    tz: Europe/Brussels
+    grain: month
+    catchup: true
+    start: 2026-11-01
+    refetch_after_days: [3]
+  report_entsoe_monthly:
+    why: monthly cross-market internal report for the previous month, after its final index build (C8)
+    cron: "0 12 5 * *"
+    tz: Europe/Brussels
+    grain: month
+    offset_months: -1
+    catchup: true
+    start: 2026-11-01

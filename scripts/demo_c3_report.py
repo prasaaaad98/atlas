@@ -56,4 +56,4 @@ for (z, spec), g in sorted(y.group_by("zone", "spec_id"), key=lambda t: t[0]):
     n = g.height
     print(f"  {z:<6} {spec:<10} sum {g['revenue'].sum():9.2f}  days {n:>2}  annualised {g['revenue'].sum() / n * 365:10.0f}  "
           f"MILP days {int(g['used_milp'].sum())}")
-print("(ENTSO-E-derived; internal research only; methodology vbi-0 draft; DA arbitrage only)")
+print("(ENTSO-E-derived; internal research only; methodology vbi-1; DA arbitrage only)")

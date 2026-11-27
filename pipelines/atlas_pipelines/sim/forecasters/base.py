@@ -5,7 +5,7 @@ known at gate closure (D-1 12:00 local). Forecasters never read prices directly:
 `PriceHistory`, which refuses any day whose prices were not yet known at `as_of` and raises
 LookaheadError, so a lookahead bug fails the run instead of inflating revenue.
 When a day's prices count as known: registry `entsoe.simulation.price_known_at` (owner-approved
-methodology vbi-0): "delivery_day_start_local", i.e. day X is known at 00:00 local of X. This is
+methodology vbi-1): "delivery_day_start_local", i.e. day X is known at 00:00 local of X. This is
 later than the truth (SDAC publishes on X-1 after a 12:00 gate closure), so it can only hide
 information, never leak it; the 14-day run's measured publication times may tighten it.
 Who calls it: sim/harness.py, forecasters, tests. Phase D adds model forecasters here unchanged.
@@ -55,7 +55,7 @@ def gate_closure(day: date, gate_local: str, tz) -> datetime:
 def map_to_day(source: pl.DataFrame, target_starts: list[datetime], target_minutes: int, tz) -> list[float]:
     """A source day's prices placed on the target day's intervals by LOCAL clock time.
 
-    Rules (methodology vbi-0; a forecast's construction, never a fill of silver data):
+    Rules (methodology vbi-1; a forecast's construction, never a fill of silver data):
       - same local time → same price; a fall-back day's repeated hour takes the source's value for
         that clock time each time;
       - source hourly, target 15-min (switch week, owner Q8): each hourly price repeats over its

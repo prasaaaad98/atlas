@@ -76,11 +76,23 @@ if [ "${1:-}" = "c4" ]; then
   echo "== 4. realistic mode (C4): decide on a forecast known at gate closure, paid at actual prices"
   "$PY" scripts/demo_c4_report.py "$LAKE" "$FROM" "$TO"
 fi
-if [ "${1:-}" = "c5" ]; then
+if [ "${1:-}" = "c5" ] || [ "${1:-}" = "c8" ]; then
   echo "== 5. index (C5): ECB rates (saved real answer) and the October index per zone, spec and band"
   $ATLAS register fx_ecb_monthly
   $ATLAS register index_entsoe_monthly
   BF=$($ATLAS backfill fx_ecb_monthly --from 2026-10-01 --to 2026-10-01 | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p'); wait_backfill "$BF"
   BF=$($ATLAS backfill index_entsoe_monthly --from 2026-10-01 --to 2026-10-01 | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p'); wait_backfill "$BF"
   "$PY" scripts/demo_c5_report.py "$LAKE" 2026-10-01
+fi
+if [ "${1:-}" = "c8" ]; then
+  echo "== 6. monthly internal report (C8): spreads for October, then the report from gold tables only"
+  $ATLAS register spread_index_entsoe_daily
+  $ATLAS register report_entsoe_monthly
+  BF=$($ATLAS backfill spread_index_entsoe_daily --from "$FROM" --to "$TO" --max-concurrent 4 | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p'); wait_backfill "$BF"
+  BF=$($ATLAS backfill report_entsoe_monthly --from 2026-10-01 --to 2026-10-01 --grain month | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p'); wait_backfill "$BF"
+  $ATLAS internal-report --month 2026-10 --from-atlas --out-dir reports/internal/demo-c8
+  echo "-- re-run the report: same bytes, new attempt (both pointers' hashes):"
+  BF=$($ATLAS backfill report_entsoe_monthly --from 2026-10-01 --to 2026-10-01 --grain month | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p'); wait_backfill "$BF"
+  $PSQL -At -c "SELECT m.content_hash, m.uri FROM materializations m WHERE m.asset_key='gold.report_cross_market__entsoe' ORDER BY m.created_at"
+  echo "-- the report:"; cat reports/internal/demo-c8/2026-10-cross-market.md
 fi

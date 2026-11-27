@@ -20,7 +20,7 @@ from atlas_pipelines.core.task import CheckResult
 from atlas_pipelines.gold import block_profiles
 
 PRODUCTS = {"tb1": 1, "tb2": 2, "tb4": 4}
-METHODOLOGY_VERSION = "vbi-0"
+METHODOLOGY_VERSION = "vbi-1"   # methodology v1 (docs/methodology/virtual-battery-index-v1.md); v0 was the C0 draft
 
 
 def compute(silver: pl.DataFrame, local_date: date, expected_intervals: int, tz, source_uri: str,

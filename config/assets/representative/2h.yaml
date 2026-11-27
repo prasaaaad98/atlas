@@ -1,4 +1,4 @@
-# Representative 2 h battery for the virtual-battery index (methodology vbi-0, ADR-C02).
+# Representative 2 h battery for the virtual-battery index (methodology vbi-1, ADR-C02).
 # Owner-confirmed defaults 2026-11-27 (Q1-Q4, Q7): 88% round-trip on charging, 50% SoC at the
 # start and end of each local day, 1.5 cycles/day scaled by day length on DST days, no hurdle,
 # no degradation. Per MW: results scale linearly (price-taker).

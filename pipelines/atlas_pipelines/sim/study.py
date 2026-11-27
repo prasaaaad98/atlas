@@ -106,7 +106,7 @@ def write(out_dir: Path, daily: pl.DataFrame, month: pl.DataFrame, specs: list[B
              "**" + ("Public: publishing gate passed for this zone." if public else
                      "Internal: not for distribution (ENTSO-E-derived; publishing gate not passed).") + "**", "",
              "Day-ahead arbitrage only; simulated price-taker; perfect foresight is an upper bound; realistic rows "
-             "decide on a forecast known at gate closure (D-1 12:00) and are paid at actual prices. Methodology vbi-0 (draft).", "",
+             "decide on a forecast known at gate closure (D-1 12:00) and are paid at actual prices. Methodology vbi-1.", "",
              "## Monthly revenue per MW", "",
              "| spec | month | foresight | days | EUR/MW | EUR/MW-yr | mean cycles/day | capture |", "|---|---|---|---|---|---|---|---|"]
     for r in month.iter_rows(named=True):

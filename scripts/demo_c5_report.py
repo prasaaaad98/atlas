@@ -22,7 +22,7 @@ from atlas_pipelines.worker import AtlasClient, urllib_send  # noqa: E402
 lake, month = Path(sys.argv[1]), sys.argv[2]
 m = load_registry(REPO / "config" / "markets")["entsoe"]
 ptrs = {(p["asset_key"], p["partition_key"]): p for p in atlas_pointers(AtlasClient(urllib_send(os.environ["ATLAS_URL"])))}
-print(f"virtual-battery index, {month[:7]} (methodology vbi-0 draft, DA arbitrage only)")
+print(f"virtual-battery index, {month[:7]} (methodology vbi-1, DA arbitrage only)")
 print(f"{'zone':<6} {'battery':<10} {'band':<6} {'forecaster':<13} {'days':>6} {'complete':>8} {'EUR/MW':>10} "
       f"{'USD/MW':>10} {'EUR/MW-yr':>11} {'capture':>8}")
 for z in m.zones:
