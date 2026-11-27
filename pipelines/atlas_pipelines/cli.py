@@ -36,7 +36,7 @@ import json
 import duckdb
 
 from atlas_pipelines.core import config
-from atlas_pipelines.core.catalog import build_catalog
+from atlas_pipelines.core.catalog import MissingFilesError, build_catalog
 from atlas_pipelines.core.lake import check_asset_key, resolve_lake_root
 from atlas_pipelines.core.manifest import list_pointers
 from atlas_pipelines.core.markets import load_registry
@@ -206,7 +206,14 @@ def main(argv: list[str] | None = None) -> int:
             except AtlasError as e:
                 print(f"atlas: {e}")
                 return 1
-        path, counts = build_catalog(lake, pointers)
+        try:
+            path, counts = build_catalog(lake, pointers)
+        except MissingFilesError as e:
+            print(f"catalog NOT rebuilt: {len(e.paths)} current pointer(s) name files that are not in {lake}:")
+            for f in e.paths[:20]:
+                print(f"  {f}")
+            print("  (pointers and lake disagree: was another lake root used against this database?)")
+            return 1
         print(f"catalog: {path}")
         for k, n in sorted(counts.items()):
             print(f"  {k:<36} {n} current partition(s)")

@@ -26,6 +26,14 @@ from atlas_pipelines.core.manifest import list_pointers
 CATALOG_NAME = "catalog.duckdb"
 
 
+class MissingFilesError(RuntimeError):
+    """Current pointers name files that are not in this lake; the old catalog is left as it was."""
+
+    def __init__(self, paths: list[str]):
+        self.paths = paths
+        super().__init__(f"{len(paths)} current pointer(s) name files not in this lake, e.g. {paths[:3]}")
+
+
 def build_catalog(lake_root: str, pointers: list[dict] | None = None) -> tuple[Path, dict[str, int]]:
     """Rebuild <lake>/catalog.duckdb. Returns its path and {asset_key: current partitions}.
 
@@ -45,6 +53,13 @@ def build_catalog(lake_root: str, pointers: list[dict] | None = None) -> tuple[P
         if not p["uri"].endswith(".parquet"):
             continue
         files[check_asset_key(p["asset_key"])].append(absolute_path(lake_root, p["uri"]).as_posix())
+
+    # A current pointer whose file is not in THIS lake means the pointers and the lake disagree
+    # (e.g. a demo wrote pointers for its own lake into the shared database). Name them all;
+    # never build a catalog that silently leaves partitions out.
+    missing = sorted(f for paths in files.values() for f in paths if not Path(f).is_file())
+    if missing:
+        raise MissingFilesError(missing)
 
     con = duckdb.connect(str(tmp))
     try:
