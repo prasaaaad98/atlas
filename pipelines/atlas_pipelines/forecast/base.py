@@ -59,7 +59,8 @@ class PriceModel:
 @dataclass
 class EmpiricalRanges:
     """Ranges for a point model: per block of the day (hour, or the hour a quarter-hour falls in),
-    the empirical quantiles of (actual - point forecast) over the training rows."""
+    the empirical quantiles of (actual - point forecast) over the training rows, re-centred on the
+    median error so the forecast median stays exactly the point forecast."""
     quantiles: tuple = QUANTILES
     by_hour: dict = field(default_factory=dict)
     overall: np.ndarray | None = None
@@ -79,6 +80,10 @@ class EmpiricalRanges:
     def apply(self, features: pl.DataFrame, point: np.ndarray) -> QuantileForecast:
         hours = features["local_hour"].to_list()
         offsets = np.array([self.by_hour.get(int(h), self.overall) for h in hours])
+        # Ranges are built AROUND the point forecast: offsets are re-centred so the median offset is 0 and
+        # the median IS the model's point forecast. (A first version kept the median error as a shift, so
+        # "persistence" became yesterday's price plus a learned bias that moved with the training window.)
+        offsets = offsets - offsets[:, [list(self.quantiles).index(0.5)]]
         raw = point[:, None] + offsets
         vals, crossing = sorted_quantiles(raw)
         return QuantileForecast(features["interval_start_utc"].to_list(), vals, self.quantiles, crossing)

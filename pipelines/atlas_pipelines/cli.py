@@ -136,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     fb.add_argument("--retrain-every", type=int, default=7, help="days between refits (owner Q1: weekly)")
     fb.add_argument("--reference", default="naive_persistence", help="DM-test reference model (e.g. lear)")
     fb.add_argument("--seeds", default="0", help="lgbm: comma list of seeds, one model per seed (plan: 5 seeds)")
+    fb.add_argument("--dispatch", default="median", help="comma list: median (plan default), iqr (D5 quantile-aware diagnostic)")
+    fb.add_argument("--calibration-days", type=int, default=56, help="CQR (<model>_cqr): held-out calibration days")
     fb.add_argument("--from-atlas", action="store_true", help="read through Atlas's current pointers")
     fb.add_argument("--out", default=None)
     ir = sub.add_parser("internal-report", help="C8: copy the current monthly cross-market report to reports/internal/")
@@ -938,14 +940,20 @@ def forecast_command(args, lake: str, registry) -> int:
     from atlas_pipelines.forecast.models.lear import LEAR
     from atlas_pipelines.forecast.models.lgbm_q import LGBMQuantile
 
+    from atlas_pipelines.forecast.models.cqr import CQR
+
     seeds = [int(x) for x in args.seeds.split(",") if x.strip()]
-    known = {m.model_id: m for m in [*base.naive_models(), LEAR(), *(LGBMQuantile(seed=s) for s in seeds)]}
+    plain = [*base.naive_models(), LEAR(), *(LGBMQuantile(seed=s) for s in seeds)]
+    calibrated = [CQR(LEAR(), args.calibration_days), *(CQR(LGBMQuantile(seed=s), args.calibration_days) for s in seeds)]
+    known = {m.model_id: m for m in [*plain, *calibrated]}
     wanted = []
     for name in (x.strip() for x in args.models.split(",") if x.strip()):
         if name == "naive":
             wanted += [k for k in known if k.startswith("naive_")]
         elif name == "lgbm":
-            wanted += [k for k in known if k.startswith("lgbm_q_s")]
+            wanted += [k for k in known if k.startswith("lgbm_q_s") and not k.endswith("_cqr")]
+        elif name == "cqr":
+            wanted += [k for k in known if k.endswith("_cqr")]
         else:
             wanted.append(name)
     if any(w not in known for w in wanted):
@@ -954,8 +962,13 @@ def forecast_command(args, lake: str, registry) -> int:
     specs = representative_specs()
     reader = LakeReader(lake, market, args.zone, atlas_index() if args.from_atlas else None)
     folds = make_folds(date.fromisoformat(args.date_from), date.fromisoformat(args.date_to), args.folds)
+    dispatch = tuple(x.strip() for x in args.dispatch.split(",") if x.strip())
+    if any(d not in ("median", "iqr") for d in dispatch):
+        print("--dispatch: median and/or iqr")
+        return 2
     results = [walkforward.run_fold([known[w] for w in wanted], f, reader.day_data, specs, market, args.zone,
-                                    train_days=args.train_days, retrain_every=args.retrain_every) for f in folds]
+                                    train_days=args.train_days, retrain_every=args.retrain_every, dispatch=dispatch)
+               for f in folds]
     import polars as pl
     res = walkforward.BacktestResult(*(pl.concat([getattr(r, k) for r in results if not getattr(r, k).is_empty()],
                                                  how="diagonal_relaxed") if any(not getattr(r, k).is_empty() for r in results)

@@ -333,6 +333,9 @@ demo-d4:       ## read-only: LightGBM quantiles (5 seeds) vs LEAR and the naive 
 demo-d8:       ## read-only DRY RUN of the next shadow forecast on the real lake (ZONE=DE_LU): live-mode inputs, models, run time vs gate closure; writes nothing (refuses after gate closure, like the task)
 	$(PY) scripts/demo_d8.py $(or $(LAKE_ROOT),lake) $(or $(ZONE),DE_LU)
 
+demo-d5:       ## read-only: CQR recalibration (LEAR, LightGBM s0) and the IQR dispatch diagnostic vs median dispatch (ZONE=DE_LU D5_FROM=2024-01-01 D5_TO=2024-03-31): coverage and money, kept only by the money rule
+	$(ATLAS) forecast backtest --zone $(or $(ZONE),DE_LU) --from $(or $(D5_FROM),2024-01-01) --to $(or $(D5_TO),2024-03-31) --models naive,lear,lgbm,cqr --seeds 0 --dispatch median,iqr --reference lear --train-days 1092 --from-atlas --out reports/forecast/backtests/demo-d5
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 

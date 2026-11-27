@@ -104,3 +104,14 @@ def test_training_never_reads_the_forecast_day_or_later():
              date(2024, 1, 1), date(2024, 1, 14)), day_data_factory(seen=seen), SPECS, M, "DE_LU", train_days=10)
     # first read is the forecast day itself (its features); every training read is strictly earlier
     assert seen[0] == date(2024, 1, 15) and all(d < date(2024, 1, 15) for d in seen[1:])
+
+
+def test_naive_median_is_exactly_the_lagged_price_whatever_the_training_window():
+    """Regression test: the persistence median must be D-1's price, not D-1's price plus a learned bias
+    (found when the same naive model earned different money in runs with different training windows)."""
+    dd = day_data_factory()
+    feats, _, _ = dd(date(2024, 2, 1))
+    for window in (15, 29):     # odd windows: +30/-30 errors are unbalanced, so a median-error shift would show
+        from atlas_pipelines.forecast.walkforward import training_rows
+        m = LagModel("naive_persistence", "price_d1").fit(training_rows(dd, date(2024, 2, 1) - timedelta(days=window), date(2024, 1, 31)))
+        assert np.array_equal(m.predict(feats).median, feats.sort("interval_start_utc")["price_d1"].to_numpy())

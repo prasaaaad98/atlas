@@ -17,9 +17,10 @@ Who calls it: `python -m atlas_pipelines forecast backtest` (cli.py), `make demo
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
+import numpy as np
 import polars as pl
 
 from atlas_pipelines.forecast import dm_test, metrics
@@ -52,8 +53,15 @@ def training_rows(day_data: DayData, first: date, last: date) -> pl.DataFrame:
     return pl.concat(frames, how="diagonal_relaxed") if frames else pl.DataFrame()
 
 
+def iqr_hurdle(fc) -> float:
+    """§5.6 quantile-aware rule (diagnostic, ADR-D05): the day's mean half inter-quartile range, used as
+    the dispatch hurdle (EUR/MWh discharged): trade only spreads larger than the forecast's own uncertainty."""
+    return float(np.mean((fc.q(0.75) - fc.q(0.25)) / 2))
+
+
 def run_fold(models: list[PriceModel], fold: Fold, day_data: DayData, specs, market, zone: str, *,
-             train_days: int = 365, retrain_every: int = 7, run_kind: str = "backtest") -> BacktestResult:
+             train_days: int = 365, retrain_every: int = 7, run_kind: str = "backtest",
+             dispatch: tuple[str, ...] = ("median",)) -> BacktestResult:
     fc_rows, ev_rows, sims, skipped = [], [], [], []
     last_fit: date | None = None
     for day in fold.days():
@@ -85,14 +93,19 @@ def run_fold(models: list[PriceModel], fold: Fold, day_data: DayData, specs, mar
             except ValueError as e:
                 skipped.append(f"{day} {m.model_id}: {e}")
                 continue
-            _, y, checks = run.run_day(forecast_frame(actual, [float(x) for x in fc.median]), actual, specs,
-                                       f"model:{m.model_id}", day, expected, input_ids)
-            if not all(c.passed for c in checks if c.severity == "blocking"):
-                skipped.append(f"{day} {m.model_id}: sim blocked")
-                continue
-            sims.append(y)
-            ev_rows.append({"zone": zone, "local_date": day, "model_id": m.model_id, "run_kind": run_kind,
-                            "fold": fold.name, **metrics.day_metrics(a, fc)})
+            day_m = metrics.day_metrics(a, fc)
+            for rule in dispatch:
+                mid = m.model_id if rule == "median" else f"{m.model_id}+{rule}"
+                rule_specs = specs if rule == "median" else [replace(sp, min_spread_per_mwh=sp.min_spread_per_mwh + iqr_hurdle(fc))
+                                                             for sp in specs]
+                _, y, checks = run.run_day(forecast_frame(actual, [float(x) for x in fc.median]), actual, rule_specs,
+                                           f"model:{mid}", day, expected, input_ids)
+                if not all(c.passed for c in checks if c.severity == "blocking"):
+                    skipped.append(f"{day} {mid}: sim blocked")
+                    continue
+                sims.append(y)
+                ev_rows.append({"zone": zone, "local_date": day, "model_id": mid, "run_kind": run_kind,
+                                "fold": fold.name, **day_m})
             for i, t in enumerate(fc.interval_start_utc):
                 fc_rows.append({"zone": zone, "delivery_date": day, "interval_start_utc": t, "model_id": m.model_id,
                                 "run_kind": run_kind, "fold": fold.name, "actual": float(a[i]),
