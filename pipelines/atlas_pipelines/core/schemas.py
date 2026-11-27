@@ -396,6 +396,43 @@ FX_RATES: dict[str, tuple[pl.DataType, bool]] = {
     "source_uri": (pl.String, False),
 }
 
+# gold.index_daily / gold.index_monthly (PHASE_C_PLAN.md §3-4.4, C5): the virtual-battery index per
+# zone, spec (duration) and band. Partition (zone, month). Missing days are rows with complete =
+# false and null values, never filled. USD uses the ECB rate of the day or the latest earlier one
+# (fx_rate_date says which).
+INDEX_DAILY: dict[str, tuple[pl.DataType, bool]] = {
+    "market": (pl.String, False),
+    "zone": (pl.String, False),
+    "local_date": (pl.Date, False),
+    "spec_id": (pl.String, False),
+    "band": (pl.String, False),               # upper | lower (later: model)
+    "foresight": (pl.String, False),          # perfect | the lower band's forecaster that month
+    "complete": (pl.Boolean, False),
+    "revenue_per_mw_eur": (pl.Float64, True),
+    "revenue_per_mw_usd": (pl.Float64, True),
+    "fx_rate_usd_per_eur": (pl.Float64, True),
+    "fx_rate_date": (pl.Date, True),
+    "methodology_version": (pl.String, False),
+}
+
+INDEX_MONTHLY: dict[str, tuple[pl.DataType, bool]] = {
+    "market": (pl.String, False),
+    "zone": (pl.String, False),
+    "month": (pl.Date, False),                # first day of the month
+    "spec_id": (pl.String, False),
+    "band": (pl.String, False),
+    "foresight": (pl.String, False),
+    "days_included": (pl.Int16, False),
+    "days_in_month": (pl.Int16, False),
+    "complete": (pl.Boolean, False),          # every day included (owner Q9)
+    "revenue_per_mw_eur": (pl.Float64, False),
+    "revenue_per_mw_usd": (pl.Float64, False),
+    "annualised_per_mw_eur": (pl.Float64, True),   # sum ÷ days included × 365
+    "annualised_per_mw_usd": (pl.Float64, True),
+    "capture_ratio": (pl.Float64, True),      # lower ÷ upper over the lower band's days (same on both rows)
+    "methodology_version": (pl.String, False),
+}
+
 # silver.ancillary_prices (PHASE_AB_PLAN.md §3.3, B4c; ENTSO-E design note 2026-11-27): the plan's
 # columns plus what real ENTSO-E answers need: area_eic (German reserves are published per TSO
 # area), quantity_mw (reserve capacity procured), price_type, doc_status (imbalance final vs

@@ -67,6 +67,15 @@ entsoe:
     price_known_at: delivery_day_start_local
     price_known_at_status: assumed
 
+  # Publishing gate (PHASE_C_PLAN.md sec. 6.4). Public outputs (reports, exports) are refused for a
+  # zone unless derived_index is true; internal outputs are always allowed. Starting values: all
+  # unknown. DE_LU may become true only after the SMARD licence check and the ENTSO-E vs SMARD
+  # reconciliation pass; ES and SE3 after the owner checks ENTSO-E's and the exchange's re-use terms.
+  publishing:
+    DE_LU: {raw_prices: false, derived_index: unknown, attribution: "ENTSO-E Transparency Platform"}
+    ES: {raw_prices: false, derived_index: unknown, attribution: "ENTSO-E Transparency Platform"}
+    SE3: {raw_prices: false, derived_index: unknown, attribution: "ENTSO-E Transparency Platform"}
+
   # Total load (B4a; sources/entsoe/load.py). Requests: sources/entsoe/requests.py (official guide).
   load:
     # Our retry policy, not an ENTSO-E publication commitment: a day still missing intervals

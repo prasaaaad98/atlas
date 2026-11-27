@@ -272,6 +272,9 @@ demo-c3:       ## own DB + lake: October's real price answers, then sim_entsoe_d
 demo-c4:       ## as demo-c3, then one day's forecast vs actual and both schedules; perfect vs realistic revenue and capture per zone
 	bash scripts/demo-c3.sh c4
 
+demo-c5:       ## as demo-c3, then ECB rates (saved real answer) and October's index per zone, size and band in EUR/USD; publishing gate
+	bash scripts/demo-c3.sh c5
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 

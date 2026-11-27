@@ -10,8 +10,10 @@ Who calls it: defs/__init__.py; tests inject `opener` and `now`.
 from __future__ import annotations
 
 import calendar
+import os
 from collections.abc import Callable
 from datetime import date, datetime, timezone
+from urllib.parse import urlsplit
 
 from atlas_pipelines.core.hashing import sha256_file
 from atlas_pipelines.core.http import RateLimiter, http_get
@@ -26,6 +28,17 @@ from atlas_pipelines.sources.ecb import fx
 DATASET = "fx_rates__ecb_usd_eur"
 
 
+def base_url() -> str:
+    """ATLAS_ECB_BASE_URL lets demos use a local fake serving saved real answers; never another host."""
+    override = os.environ.get("ATLAS_ECB_BASE_URL")
+    if not override:
+        return fx.BASE_URL
+    host = urlsplit(override).hostname
+    if host not in ("127.0.0.1", "localhost"):
+        raise RuntimeError(f"ATLAS_ECB_BASE_URL must be a local fake (127.0.0.1/localhost), got host {host!r}")
+    return override
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -37,7 +50,7 @@ def make_fx_task(*, opener=None, now: Callable[[], datetime] = _utcnow, limiter:
             return [], [CheckResult("partition_is_a_month", "blocking", False, {"partition": ctx.partition_key})]
         end = date(start.year, start.month, calendar.monthrange(start.year, start.month)[1])
         lim = limiter or RateLimiter(load_limit("ecb", config.REPO_ROOT / "config" / "limits").rpm)
-        res = http_get(fx.BASE_URL, fx.request_params(start, end), limiter=lim, **({"opener": opener} if opener else {}))
+        res = http_get(base_url(), fx.request_params(start, end), limiter=lim, **({"opener": opener} if opener else {}))
         if res.outcome == "unknown":
             raise RetryableTaskError("network", f"ecb fx {ctx.partition_key}: {res.detail}")
         fetched_at = now()

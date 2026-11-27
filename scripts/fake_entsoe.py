@@ -50,9 +50,28 @@ def pick(query: dict) -> Path:
     return matches[0] if zone and matches else NO_DATA
 
 
+ECB = REPO / "pipelines" / "tests" / "fixtures" / "ecb"
+
+
+def pick_ecb(query: dict) -> Path | None:
+    """/ecb?startPeriod=YYYY-MM-01: the saved real ECB answer for that month (demo-c5), unchanged."""
+    month = (query.get("startPeriod") or [""])[0][:7]
+    f = ECB / f"usd_eur_{month}.csv"
+    return f if f.exists() else None
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 (http.server API)
         q = parse_qs(urlsplit(self.path).query)
+        if urlsplit(self.path).path.startswith("/ecb"):
+            f = pick_ecb(q)
+            body = f.read_bytes() if f else b""
+            self.send_response(200 if f else 404)
+            self.send_header("Content-Type", "text/csv")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if not q.get("securityToken"):
             self.send_response(401)
             self.end_headers()
@@ -66,6 +85,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # never print the token
         q = parse_qs(urlsplit(self.path).query)
+        if urlsplit(self.path).path.startswith("/ecb"):
+            sys.stderr.write(f"fake-ecb {(q.get('startPeriod') or ['?'])[0]}\n")
+            return
         served = pick(q).name if q.get("securityToken") else "401"
         sys.stderr.write(f"fake-entsoe {(q.get('in_Domain') or ['?'])[0]} {(q.get('periodStart') or ['?'])[0]} -> {served}\n")
 

@@ -21,7 +21,7 @@ PORT=${PORT:-18081}
 FAKE=18098
 export ATLAS_URL="http://127.0.0.1:$PORT" ATLAS_ADDR="127.0.0.1:$PORT"
 export ATLAS_REAPER_INTERVAL=1s ATLAS_SCHEDULER_INTERVAL=1s
-export ATLAS_ENTSOE_BASE_URL="http://127.0.0.1:$FAKE/api"
+export ATLAS_ENTSOE_BASE_URL="http://127.0.0.1:$FAKE/api" ATLAS_ECB_BASE_URL="http://127.0.0.1:$FAKE/ecb"
 export ENTSOE_TOKEN="demo-not-a-real-token"   # the fake only checks that one is sent
 export PYTHONUNBUFFERED=1
 source "$(dirname "$0")/lib/demo-db.sh" c3   # its own database, never the real one
@@ -33,6 +33,8 @@ FROM=${FROM:-2026-10-01}; TO=${TO:-2026-10-31}
 
 FAKE_ENTSOE_LAKE="$REAL_LAKE" "$PY" scripts/fake_entsoe.py $FAKE 2> "$LAKE/fake.log" &
 FAKEPID=$!
+sleep 1
+kill -0 "$FAKEPID" 2>/dev/null || { echo "fake ENTSO-E exited at start:"; tail -5 "$LAKE/fake.log"; exit 1; }
 BIN="$LAKE/atlas$(go env GOEXE)"
 go build -o "$BIN" ./cmd/atlas
 "$BIN" > "$LAKE/atlas.log" 2>&1 &
@@ -73,4 +75,12 @@ echo "== 3. results, integrity and recompute"
 if [ "${1:-}" = "c4" ]; then
   echo "== 4. realistic mode (C4): decide on a forecast known at gate closure, paid at actual prices"
   "$PY" scripts/demo_c4_report.py "$LAKE" "$FROM" "$TO"
+fi
+if [ "${1:-}" = "c5" ]; then
+  echo "== 5. index (C5): ECB rates (saved real answer) and the October index per zone, spec and band"
+  $ATLAS register fx_ecb_monthly
+  $ATLAS register index_entsoe_monthly
+  BF=$($ATLAS backfill fx_ecb_monthly --from 2026-10-01 --to 2026-10-01 | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p'); wait_backfill "$BF"
+  BF=$($ATLAS backfill index_entsoe_monthly --from 2026-10-01 --to 2026-10-01 | sed -n 's/.*id=\([0-9a-f-]*\).*/\1/p'); wait_backfill "$BF"
+  "$PY" scripts/demo_c5_report.py "$LAKE" 2026-10-01
 fi
