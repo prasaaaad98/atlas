@@ -71,7 +71,8 @@ def test_es_publishes_reserves_and_imbalance(lake, monkeypatch):
     assert set(df["product"]) == {"afrr_capacity_up", "afrr_capacity_down", "imbalance_excess", "imbalance_insufficient"}
     assert df["series_complete"].all() and len(seen) == 2
     checks = {c["check_name"]: c for c in r.tasks[0].checks}
-    assert not checks["unit_confirmed"]["passed"] and checks["unit_confirmed"]["severity"] == "warn"  # reserves unit flagged
+    assert checks["unit_confirmed"]["passed"] and checks["reserve_resolution_matches_unit_reserves_10yesree0"]["passed"]
+    assert set(df.filter(df["product"].str.contains("capacity"))["unit"]) == {"EUR/MW per 15-min ISP"}
     for f in Path(lake).rglob("*"):
         if f.is_file():
             assert TOKEN.encode() not in f.read_bytes(), f
@@ -100,3 +101,19 @@ def test_no_data_is_retried_while_recent_then_the_rest_publishes(lake, monkeypat
     assert set(silver(lake, "ES")["product"]) == {"afrr_capacity_up", "afrr_capacity_down"}
     c = {c["check_name"]: c for c in r.tasks[0].checks}["balancing_published"]
     assert (c["severity"], c["passed"]) == ("warn", False)
+
+
+def test_se3_unit_is_sourced_but_its_feed_scaling_stays_flagged(lake, monkeypatch):
+    """Owner 2026-11-27: SE3's hourly convention is sourced; ENTSO-E feed scaling unconfirmed
+    until numerical reconciliation. The day publishes; unit_confirmed warns for SE3 only."""
+    monkeypatch.setenv("ENTSOE_TOKEN", TOKEN)
+    if not all((FX / f"SE3_2026-11-18_normal_{i}.zip").exists() for i in ("reserves_daily", "imbalance_prices")):
+        pytest.skip("SE3 balancing fixtures are local-only")
+    r = run(lake, "SE3", datetime(2026, 11, 27, tzinfo=UTC), [])
+    assert r.status == "SUCCEEDED", r.tasks[0].error
+    c = {c["check_name"]: c for c in r.tasks[0].checks}
+    assert (c["unit_confirmed"]["severity"], c["unit_confirmed"]["passed"]) == ("warn", False)
+    assert c["unit_confirmed"]["metrics"]["reserves"]["feed_scaling"] == "unconfirmed"
+    df = silver(lake, "SE3")
+    assert set(df.filter(df["product"].str.contains("capacity"))["unit"]) == {"EUR/MW per hour"}
+    assert set(df.filter(df["product"].str.contains("capacity"))["interval_minutes"]) == {60}

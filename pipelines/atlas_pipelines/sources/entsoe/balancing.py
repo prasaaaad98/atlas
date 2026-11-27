@@ -187,7 +187,9 @@ def build_silver(docs: list[BalDocument], kind: str, market: Market, zone: str, 
 
 
 def checks(df: pl.DataFrame, docs: list[BalDocument], kind: str, market: Market, zone: str, area: str,
-           local_date: date, problems: list[str], expected_currency: str) -> list[CheckResult]:
+           local_date: date, problems: list[str], expected_currency: str,
+           reserve_minutes: int | None = None) -> list[CheckResult]:
+    """reserve_minutes: the resolution the registry's reserve unit assumes (per ISP / per hour)."""
     start, end = market.day_bounds_utc(local_date)
     n_series = sum(len(d.series) for d in docs)
     series = []
@@ -210,5 +212,14 @@ def checks(df: pl.DataFrame, docs: list[BalDocument], kind: str, market: Market,
         CheckResult("primary_key_unique", "blocking",
                     df.height == df.select("product", "area_eic", "decided_at_utc", "interval_start_utc").unique().height, {}),
         CheckResult("rows_present", "blocking", df.height > 0, {"rows": df.height, "kind": kind}),
+        *([resolution_check(df, reserve_minutes)] if kind == "reserves" and reserve_minutes else []),
         *sorted(series, key=lambda c: c.check_name),
     ]
+
+
+def resolution_check(df: pl.DataFrame, expected_minutes: int) -> CheckResult:
+    """The registry's reserve unit names a period (e.g. EUR/MW per 15-min ISP). A series at another
+    resolution would carry the wrong unit label, so it blocks instead (owner decision 2026-11-27)."""
+    found = sorted(set(df["interval_minutes"].to_list()))
+    return CheckResult("reserve_resolution_matches_unit", "blocking", found == [expected_minutes] or not found,
+                       {"expected_minutes": expected_minutes, "found_minutes": found})

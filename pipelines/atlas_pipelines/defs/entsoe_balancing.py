@@ -33,6 +33,7 @@ from atlas_pipelines.sources.entsoe import day_ahead as da
 from atlas_pipelines.sources.entsoe import requests as er
 
 ITEM = {"reserves": "reserves_daily", "imbalance": "imbalance_prices"}
+STATUSES = ("sourced", "unconfirmed")
 
 
 def _utcnow() -> datetime:
@@ -49,7 +50,26 @@ def balancing_section(market: Market) -> dict:
             raise ValueError(f"{market.source_file}: entsoe.balancing.areas.{kind}: unknown zone")
     if "late_after_hours_from_day_end" not in (sec.get("publication") or {}):
         raise ValueError(f"{market.source_file}: entsoe.balancing.publication.late_after_hours_from_day_end missing")
+    # Reserve units are per zone: each names the period its price is per (DDD v3r4 sec. 3.13.1).
+    reserves = units["reserves"] or {}
+    for zone in areas["reserves"]:
+        u = reserves.get(zone) or {}
+        if not (u.get("unit") and isinstance(u.get("interval_minutes"), int) and u.get("status") in STATUSES
+                and u.get("feed_scaling", "confirmed") in ("confirmed", "unconfirmed")):
+            raise ValueError(f"{market.source_file}: entsoe.balancing.units.reserves.{zone} needs unit, "
+                             f"interval_minutes (int), status in {STATUSES}, optional feed_scaling confirmed|unconfirmed")
     return sec
+
+
+def unit_status(sec: dict, zone: str, kinds: set[str]) -> CheckResult:
+    """Warn until every unit this zone publishes is sourced and its feed scaling confirmed."""
+    specs = {}
+    if "imbalance" in kinds:
+        specs["imbalance"] = sec["units"]["imbalance"]
+    if "reserves" in kinds:
+        specs["reserves"] = sec["units"]["reserves"][zone]
+    ok = all(v["status"] == "sourced" and v.get("feed_scaling", "confirmed") == "confirmed" for v in specs.values())
+    return CheckResult("unit_confirmed", "warn", ok, specs)
 
 
 def _slug(eic: str) -> str:
@@ -62,7 +82,8 @@ def make_balancing_task(market: Market, zone: str, *, opener=None, now: Callable
     slug = zone.lower()
     ds = f"ancillary_prices__{market.id}_{slug}"
     plan = [(kind, area) for kind in ITEM for area in (sec["areas"][kind].get(zone) or [])]
-    units = {k: v["unit"] for k, v in sec["units"].items()}
+    reserve_unit = (sec["units"]["reserves"] or {}).get(zone) or {}
+    units = {"imbalance": sec["units"]["imbalance"]["unit"], "reserves": reserve_unit.get("unit")}
 
     def ingest(ctx: TaskContext):
         token = os.environ.get(TOKEN_ENV)
@@ -103,7 +124,8 @@ def make_balancing_task(market: Market, zone: str, *, opener=None, now: Callable
                                                     {"acknowledgement": answer.code, "text": answer.text})]
             df, problems = bal.build_silver(answer, kind, market, zone, area, day, fetched_at, b.materialization.uri, units)
             results += [CheckResult(f"{c.check_name}_{tag}", c.severity, c.passed, c.metrics)
-                        for c in bal.checks(df, answer, kind, market, zone, area, day, problems, market.currency)]
+                        for c in bal.checks(df, answer, kind, market, zone, area, day, problems, market.currency,
+                                            reserve_unit.get("interval_minutes"))]
             frames.append(df)
         if waiting:
             if now() < deadline:
@@ -111,8 +133,7 @@ def make_balancing_task(market: Market, zone: str, *, opener=None, now: Callable
                                          retry_after_s=1800, materializations=mats, checks=results)
             results.append(CheckResult("balancing_published", "blocking" if not frames else "warn", False,
                                        {"waiting": waiting, "deadline_utc": iso_utc(deadline)}))
-        results.append(CheckResult("unit_confirmed", "warn", all(v["status"] != "unconfirmed" for v in sec["units"].values()),
-                                   {k: v for k, v in sec["units"].items()}))
+        results.append(unit_status(sec, zone, {k for k, _ in plan}))
         if not frames or any(c.severity == "blocking" and not c.passed for c in results):
             return mats, results
         out_df = pl.concat(frames)

@@ -81,11 +81,24 @@ entsoe:
       imbalance:
         DE_LU: "No 17.1.G data under DE_LU or any of the 4 TSO areas (probe 2026-11-18, fetched 2026-11-27)."
     # Imbalance: the answers state price_Measure_Unit MWH with currency EUR. Reserves: the answers
-    # state quantity MAW (MW) and currency EUR but no price unit or period, so the unit is recorded
-    # as sent and flagged until confirmed (warn check unit_confirmed).
+    # state quantity MAW (MW) and currency EUR but no price period; the period comes from ENTSO-E's
+    # Detailed Data Descriptions v3r4, sec. 3.13.1 and pp. 78-79 ("prices as currency/MW/ISP",
+    # "separate values per ISP"). interval_minutes is the resolution the unit assumes: a reserve
+    # series at any other resolution blocks (check reserve_resolution_matches_unit), so the unit
+    # can never silently mislabel a value. Decisions: owner, 2026-11-27.
     units:
       imbalance: {unit: EUR/MWh, status: sourced}
-      reserves: {unit: "EUR/MW (period not stated in the answer)", status: unconfirmed}
+      reserves:
+        DE_LU: {unit: "EUR/MW per 15-min ISP", interval_minutes: 15, status: sourced,
+                source: "ENTSO-E DDD v3r4 sec. 3.13.1, pp. 78-79"}
+        ES: {unit: "EUR/MW per 15-min ISP", interval_minutes: 15, status: sourced,
+             source: "ENTSO-E DDD v3r4 sec. 3.13.1, pp. 78-79"}
+        # The Swedish hourly capacity-market convention is sourced (owner, 2026-11-27). Still open:
+        # whether ENTSO-E's SE3 feed values carry that convention unscaled; confirmed only by a
+        # numerical reconciliation against Svenska kraftnät's published prices.
+        SE3: {unit: "EUR/MW per hour", interval_minutes: 60, status: sourced,
+              source: "Swedish hourly capacity market convention (owner, 2026-11-27)",
+              feed_scaling: unconfirmed}
     # Our retry policy, not an ENTSO-E commitment: an answer with no data is retried until this
     # many hours after the local day ends.
     publication: {late_after_hours_from_day_end: 48, status: assumed}

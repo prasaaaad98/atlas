@@ -23,7 +23,14 @@ M = load_registry(REPO / "config" / "markets")["entsoe"]
 FX = FIXTURES / "entsoe"
 CASES = sorted(FX.glob("*.zip")) if FX.exists() else []
 pytestmark = pytest.mark.skipif(not CASES, reason="ENTSO-E balancing fixtures are local-only")
-UNITS = {"imbalance": "EUR/MWh", "reserves": "EUR/MW (period not stated in the answer)"}
+SEC = M.raw["entsoe"]["balancing"]["units"]
+
+
+def units(zone):
+    return {"imbalance": SEC["imbalance"]["unit"], "reserves": SEC["reserves"][zone]["unit"]}
+
+
+UNITS = units("ES")
 FETCHED = datetime(2026, 11, 27, tzinfo=timezone.utc)
 
 
@@ -35,8 +42,8 @@ def meta(path):
 def run(raw, zone, day, kind):
     docs = bal.parse_answer(raw)
     area = docs[0].area
-    df, problems = bal.build_silver(docs, kind, M, zone, area, day, FETCHED, "fixture", UNITS)
-    return df, bal.checks(df, docs, kind, M, zone, area, day, problems, "EUR")
+    df, problems = bal.build_silver(docs, kind, M, zone, area, day, FETCHED, "fixture", units(zone))
+    return df, bal.checks(df, docs, kind, M, zone, area, day, problems, "EUR", SEC["reserves"][zone]["interval_minutes"])
 
 
 def raw_values(raw):
@@ -177,3 +184,16 @@ def test_final_value_wins_where_an_intermediate_one_overlaps():
 def test_acknowledgement_is_recognised():
     ack = bal.parse_answer((FX / "DE_LU_2026-11-18_normal_imbalance_prices.xml").read_bytes())
     assert isinstance(ack, da.Acknowledgement) and ack.no_data
+
+
+def test_reserve_resolution_must_match_the_unit_the_registry_names():
+    """Failure case: the real ES aFRR answer (15-min) against a unit that assumes hourly values blocks."""
+    raw = by("ES", "2026-11-18", "reserves").read_bytes()
+    docs = bal.parse_answer(raw)
+    df, problems = bal.build_silver(docs, "reserves", M, "ES", docs[0].area, date(2026, 11, 18), FETCHED, "x", units("ES"))
+    ok = bal.checks(df, docs, "reserves", M, "ES", docs[0].area, date(2026, 11, 18), problems, "EUR", 15)
+    bad = bal.checks(df, docs, "reserves", M, "ES", docs[0].area, date(2026, 11, 18), problems, "EUR", 60)
+    assert next(c for c in ok if c.check_name == "reserve_resolution_matches_unit").passed
+    c = next(c for c in bad if c.check_name == "reserve_resolution_matches_unit")
+    assert (c.severity, c.passed, c.metrics["found_minutes"]) == ("blocking", False, [15])
+    assert set(df["unit"]) == {"EUR/MW per 15-min ISP"}
