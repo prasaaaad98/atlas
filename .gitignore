@@ -53,3 +53,5 @@ test
 /pipelines/tests/fixtures/ecb/
 # C6 study outputs and C8 internal reports: generated, never committed.
 /reports/
+# C7 optional PyPSA cross-check environment (make pypsa-venv)
+.venv-pypsa/

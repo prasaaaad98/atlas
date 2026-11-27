@@ -282,6 +282,16 @@ demo-c7:       ## read-only from Atlas: LP vs independent DP oracle on 12 real d
 	$(ATLAS) sim crosscheck --from $(or $(FROM),2022-04-01) --to $(or $(TO),2026-11-28) --per-zone $(or $(PER_ZONE),12) --from-atlas --out reports/crosscheck/demo-c7
 	$(ATLAS) sim measure --from $(or $(FROM),2022-04-01) --to $(or $(TO),2026-11-28) --from-atlas --out reports/measurements/demo-c7
 
+pypsa-venv:    ## once: isolated pipelines/.venv-pypsa with the package + PyPSA (pins in pipelines/constraints-pypsa.txt; ADR-C06)
+	python -m venv pipelines/.venv-pypsa
+	$(firstword $(wildcard pipelines/.venv-pypsa/Scripts/python.exe pipelines/.venv-pypsa/bin/python)) -m pip install -c pipelines/constraints-pypsa.txt -e "pipelines[dev,pypsa]"
+
+c7-pypsa-test: ## PyPSA cross-check tests (in .venv-pypsa; they skip in the main venv)
+	$(firstword $(wildcard pipelines/.venv-pypsa/Scripts/python.exe pipelines/.venv-pypsa/bin/python)) -m pytest -q -W ignore::FutureWarning -c pipelines/pyproject.toml pipelines/tests/sim/test_pypsa_check.py
+
+c7-pypsa:      ## read-only from Atlas: PyPSA vs LP vs DP oracle on PER_ZONE days per zone x 1h/2h/4h (reports/crosscheck/c7_pypsa)
+	$(firstword $(wildcard pipelines/.venv-pypsa/Scripts/python.exe pipelines/.venv-pypsa/bin/python)) -W ignore scripts/c7_pypsa.py $(or $(LAKE_ROOT),lake) $(or $(FROM),2022-04-01) $(or $(TO),2026-11-28) $(or $(PER_ZONE),12)
+
 demo-c8:       ## as demo-c5, then October's spreads and the monthly cross-market internal report through Atlas; re-run gives the same bytes; export to reports/internal/demo-c8
 	bash scripts/demo-c3.sh c8
 

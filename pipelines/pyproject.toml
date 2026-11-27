@@ -25,6 +25,12 @@
 #   hypothesis 6.170.15 (MPL-2.0, dev only)  property tests of the simulator's invariants on
 #                               random price series (PHASE_C_PLAN.md sec. 5.1). Hand-rolled random
 #                               loops rejected: no shrinking to a minimal failing case.
+#   pypsa 1.4.0 (MIT, released 2026-10-09; optional group `pypsa`, NOT in dev)  C7 cross-check of the
+#                               battery LP as a PyPSA network (sim/pypsa_check.py, ADR-C06). Owner approved
+#                               trying it 2026-11-27. Installed only in pipelines/.venv-pypsa (`make pypsa-venv`)
+#                               because it brings ~40 packages (pandas, xarray, dask, pyarrow, geopandas, ...);
+#                               the full set is pinned in pipelines/constraints-pypsa.txt (transitive releases
+#                               before 2026-11-13). Rejected: adding it to dev (would change the main test env).
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
@@ -46,6 +52,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest==9.2.0", "hypothesis==6.170.15"]
+pypsa = ["pypsa==1.4.0"]
 
 [tool.setuptools.packages.find]
 include = ["atlas_pipelines*"]
