@@ -111,10 +111,11 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("market")
     rc.add_argument("--month", required=True, help="YYYY-MM")
     rc.add_argument("--from-atlas", action="store_true", help="use Atlas's current pointers (ATLAS_URL), not the local runner's")
-    sm_ = sub.add_parser("sim", help="C6: custom battery study (spec, zone, dates, optional sweep)")
-    sm_.add_argument("action", choices=["run"])
-    sm_.add_argument("--spec", required=True, help="battery spec YAML (config/assets/...)")
-    sm_.add_argument("--zone", required=True)
+    sm_ = sub.add_parser("sim", help="C6 custom study (run); C7 oracle cross-check (crosscheck) and solver measurements (measure)")
+    sm_.add_argument("action", choices=["run", "crosscheck", "measure"])
+    sm_.add_argument("--spec", default=None, help="battery spec YAML (run: required; crosscheck/measure: default the 1h/2h/4h representative specs)")
+    sm_.add_argument("--zone", default=None, help="run: the zone; crosscheck/measure: one zone (default every zone)")
+    sm_.add_argument("--per-zone", type=int, default=10, help="crosscheck: days sampled per zone, evenly spread")
     sm_.add_argument("--market", default="entsoe")
     sm_.add_argument("--from", dest="date_from", required=True)
     sm_.add_argument("--to", dest="date_to", required=True)
@@ -124,6 +125,10 @@ def main(argv: list[str] | None = None) -> int:
     sm_.add_argument("--from-atlas", action="store_true", help="read prices through Atlas's current pointers")
     sm_.add_argument("--out", default=None, help="output folder (default reports/studies/<spec>_<zone>_<from>_<to>)")
     sm_.add_argument("--public", action="store_true", help="mark the summary public: refused unless the zone passes the publishing gate")
+    ir = sub.add_parser("internal-report", help="C8: copy the current monthly cross-market report to reports/internal/")
+    ir.add_argument("--month", nargs="+", required=True, help="YYYY-MM (one or more)")
+    ir.add_argument("--from-atlas", action="store_true", help="use Atlas's current pointers (ATLAS_URL)")
+    ir.add_argument("--out-dir", default="reports/internal")
     dq = sub.add_parser("dq-report", help="B6: daily data-quality report from run manifests")
     dq.add_argument("--date", required=True, help="UTC day YYYY-MM-DD (runs finished that day)")
     f = sub.add_parser("fetch-fixture")
@@ -173,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "sim":
         return sim_command(args, lake, registry)
+
+    if args.cmd == "internal-report":
+        return internal_report_command(args, lake)
 
     if args.cmd == "fetch-fixture":
         if args.source == "entsoe":
@@ -657,14 +665,9 @@ def fetch_fixture(args, registry) -> int:
 
 def sim_command(args, lake: str, registry) -> int:
     """C6: run a custom study through the index engine; prices from current silver (hash-checked)."""
-    import os
     from datetime import date
     from pathlib import Path
 
-    import polars as pl
-
-    from atlas_pipelines.core.hashing import sha256_file
-    from atlas_pipelines.core.manifest import read_pointer
     from atlas_pipelines.defs.sim_spreads import simulation_section
     from atlas_pipelines.sim import publishing, study
     from atlas_pipelines.sim.battery import SpecError, load_spec
@@ -672,6 +675,11 @@ def sim_command(args, lake: str, registry) -> int:
     from atlas_pipelines.sim.forecasters.naive import NAIVE
 
     market = registry[args.market]
+    if args.action in ("crosscheck", "measure"):
+        return sim_c7_command(args, lake, market)
+    if not args.spec or not args.zone:
+        print("sim run needs --spec and --zone")
+        return 2
     if args.zone not in market.zones:
         print(f"unknown zone {args.zone!r}; {market.id} has {market.zones}")
         return 2
@@ -691,28 +699,9 @@ def sim_command(args, lake: str, registry) -> int:
     if wanted - {f.name for f in forecasters}:
         print(f"unknown foresight {sorted(wanted - {f.name for f in forecasters})}; known: perfect, persistence, weekday_lag7")
         return 2
-    asset = f"silver.power_prices__{market.id}_{args.zone.lower()}"
-    if args.from_atlas:
-        from atlas_pipelines.worker import AtlasClient, urllib_send
-        idx = {(p["asset_key"], p["partition_key"]): p
-               for p in atlas_pointers(AtlasClient(urllib_send(os.environ.get("ATLAS_URL", "http://127.0.0.1:8080"))))}
-        pointer = lambda d: idx.get((asset, d.isoformat()))  # noqa: E731
-    else:
-        pointer = lambda d: read_pointer(lake, asset, d.isoformat())  # noqa: E731
-    ids, cache = {}, {}
-
-    def load(d):
-        if d in cache:
-            return cache[d]
-        p = pointer(d)
-        df = None
-        if p:
-            f = Path(lake) / p["uri"]
-            if f.is_file() and sha256_file(f) == p["content_hash"]:
-                df = pl.read_parquet(f)
-                ids[d.isoformat()] = p["content_hash"]
-        cache[d] = df
-        return df
+    ids: dict[str, str] = {}
+    zone_load = price_loader(lake, market, args.from_atlas, ids)
+    load = lambda d: zone_load(args.zone, d)  # noqa: E731
 
     first, last = date.fromisoformat(args.date_from), date.fromisoformat(args.date_to)
     sec = simulation_section(market)
@@ -724,3 +713,128 @@ def sim_command(args, lake: str, registry) -> int:
     print(summary.read_text(encoding="utf-8"))
     print(f"written: {out} ({daily.height} daily rows, {len(skipped)} day(s) skipped)")
     return 0 if daily.height else 1
+
+
+def price_loader(lake: str, market, from_atlas: bool, ids: dict | None = None):
+    """(zone, day) -> current silver price frame, or None when there is no pointer or the file's bytes
+    do not match the pointer's hash (never read a file Atlas did not commit). Pointers come from
+    Atlas (ATLAS_URL; partitions written by Atlas workers) or from the local runner's pointer files."""
+    import os
+    from pathlib import Path
+
+    import polars as pl
+
+    from atlas_pipelines.core.hashing import sha256_file
+    from atlas_pipelines.core.manifest import read_pointer
+
+    if from_atlas:
+        from atlas_pipelines.worker import AtlasClient, urllib_send
+        idx = {(p["asset_key"], p["partition_key"]): p
+               for p in atlas_pointers(AtlasClient(urllib_send(os.environ.get("ATLAS_URL", "http://127.0.0.1:8080"))))}
+        pointer = lambda asset, d: idx.get((asset, d.isoformat()))  # noqa: E731
+    else:
+        pointer = lambda asset, d: read_pointer(lake, asset, d.isoformat())  # noqa: E731
+    cache: dict = {}
+
+    def load(zone, d):
+        if (zone, d) in cache:
+            return cache[(zone, d)]
+        p = pointer(f"silver.power_prices__{market.id}_{zone.lower()}", d)
+        df = None
+        if p:
+            f = Path(lake) / p["uri"]
+            if f.is_file() and sha256_file(f) == p["content_hash"]:
+                df = pl.read_parquet(f)
+                if ids is not None:
+                    ids[d.isoformat()] = p["content_hash"]
+        cache[(zone, d)] = df
+        return df
+
+    return load
+
+
+def sim_c7_command(args, lake: str, market) -> int:
+    """C7: oracle cross-check on a sample of days, or solver measurements over every day in range."""
+    from datetime import date, timedelta
+    from pathlib import Path
+
+    from atlas_pipelines.defs.sim_entsoe import representative_specs
+    from atlas_pipelines.sim import crosscheck, measure
+    from atlas_pipelines.sim.battery import SpecError, load_spec
+
+    zones = [args.zone] if args.zone else list(market.zones)
+    if any(z not in market.zones for z in zones):
+        print(f"unknown zone {args.zone!r}; {market.id} has {market.zones}")
+        return 2
+    try:
+        specs = [load_spec(Path(args.spec))] if args.spec else representative_specs()
+    except SpecError as e:
+        print(f"spec error: {e}")
+        return 2
+    first, last = date.fromisoformat(args.date_from), date.fromisoformat(args.date_to)
+    load = price_loader(lake, market, args.from_atlas)
+    # A day counts as available when its current silver file loads (pointer present, hash matches).
+    days = {z: [first + timedelta(days=i) for i in range((last - first).days + 1)
+                if load(z, first + timedelta(days=i)) is not None] for z in zones}
+    source = "Atlas current pointers" if args.from_atlas else "local runner pointers"
+    rng = f"{first} to {last}; days available: " + ", ".join(f"{z} {len(days[z])}" for z in zones)
+    print(rng)
+    if args.action == "measure":
+        df = measure.measure(zones, days, load, specs)
+        out = Path(args.out or Path("reports") / "measurements" / f"c7_{first}_{last}")
+        out.mkdir(parents=True, exist_ok=True)
+        if df.height:
+            df.write_parquet(out / "solves.parquet")
+        summ = measure.summary(df)
+        print(f"machine: {measure.machine()}; source: {source}")
+        if summ.height:
+            summ.write_csv(out / "summary.csv")
+        for r in summ.iter_rows(named=True):   # plain text: the Windows console can't print polars' box table
+            print(f"{r['zone']} {r['resolution']}: {r['days']} days {r['first']}..{r['last']}, {r['solves']} solves, "
+                  f"{r['solves_per_s']:.0f}/s, p50 {r['p50_ms']:.1f} ms, p95 {r['p95_ms']:.1f} ms, "
+                  f"MILP share {r['milp_share']:.2%}, not optimal {r['not_optimal']}")
+        print(f"written: {out}")
+        return 0 if df.height else 1
+    df = crosscheck.run(zones, days, load, specs, args.per_zone)
+    out = Path(args.out or Path("reports") / "crosscheck" / f"c7_{first}_{last}")
+    summary = crosscheck.write(out, df, {"step": crosscheck.STEP_MWH, "tol": crosscheck.TOL_EUR, "source": source,
+                                         "range": rng, "machine": measure.machine()})
+    print(summary.read_text(encoding="utf-8"))
+    if df.is_empty():
+        return 1
+    return 0 if df["agrees"].all() else 4
+
+
+def internal_report_command(args, lake: str) -> int:
+    """C8: copy gold.report_cross_market__entsoe (current pointer, bytes hash-checked) to
+    <out-dir>/<yyyy-mm>-cross-market.md. The file is internal; this never makes it public."""
+    import os
+    import shutil
+    from pathlib import Path
+
+    from atlas_pipelines.core.hashing import sha256_file
+    from atlas_pipelines.core.manifest import read_pointer
+    from atlas_pipelines.defs.sim_report import DATASET
+
+    asset = f"gold.{DATASET}"
+    if args.from_atlas:
+        from atlas_pipelines.worker import AtlasClient, urllib_send
+        idx = {(p["asset_key"], p["partition_key"]): p
+               for p in atlas_pointers(AtlasClient(urllib_send(os.environ.get("ATLAS_URL", "http://127.0.0.1:8080"))))}
+        pointer = lambda key: idx.get((asset, key))  # noqa: E731
+    else:
+        pointer = lambda key: read_pointer(lake, asset, key)  # noqa: E731
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bad = 0
+    for month in args.month:
+        p = pointer(f"{month}-01")
+        src = Path(lake) / p["uri"] if p else None
+        if not p or not src.is_file() or sha256_file(src) != p["content_hash"]:
+            print(f"{month}: no current report (or its bytes do not match the pointer)")
+            bad += 1
+            continue
+        dst = out_dir / f"{month}-cross-market.md"
+        shutil.copyfile(src, dst)
+        print(f"{month}: {dst} ({p['content_hash'][:19]}...)")
+    return 1 if bad else 0

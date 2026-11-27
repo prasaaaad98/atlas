@@ -278,6 +278,16 @@ demo-c5:       ## as demo-c3, then ECB rates (saved real answer) and October's i
 demo-c6:       ## read-only from Atlas: sweep duration x RTE x cycles for one zone and month (ZONE=ES MONTH_FROM/MONTH_TO), summary in reports/studies
 	$(ATLAS) sim run --spec config/assets/representative/2h.yaml --zone $(or $(ZONE),ES) --from $(or $(MONTH_FROM),2026-10-01) --to $(or $(MONTH_TO),2026-10-31) --from-atlas --sweep duration=1,2,4 rte=0.85,0.88,0.92 cycles=1,1.5,2 --out reports/studies/demo-c6
 
+demo-c7:       ## read-only from Atlas: LP vs independent DP oracle on 12 real days per zone x 1h/2h/4h, then solver throughput + MILP share over every day (reports/crosscheck, reports/measurements)
+	$(ATLAS) sim crosscheck --from $(or $(FROM),2022-04-01) --to $(or $(TO),2026-11-28) --per-zone $(or $(PER_ZONE),12) --from-atlas --out reports/crosscheck/demo-c7
+	$(ATLAS) sim measure --from $(or $(FROM),2022-04-01) --to $(or $(TO),2026-11-28) --from-atlas --out reports/measurements/demo-c7
+
+demo-c8:       ## as demo-c5, then October's spreads and the monthly cross-market internal report through Atlas; re-run gives the same bytes; export to reports/internal/demo-c8
+	bash scripts/demo-c3.sh c8
+
+c8-reports:    ## OWNER-RUN after the report backfill: copy the current monthly reports (MONTHS="2025-12 2026-01 ...") to reports/internal/
+	$(ATLAS) internal-report --month $(MONTHS) --from-atlas
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 
