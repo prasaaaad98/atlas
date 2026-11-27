@@ -12,7 +12,8 @@ export MSYS_NO_PATHCONV := 1
 
 # golang-migrate runs from its Docker image, so it adds no Go dependency.
 # host.docker.internal lets the container reach the Postgres port published on your machine.
-MIGRATE_DB ?= atlas   # demo-b7 migrates its own database (atlas_demo_b7)
+# Demos migrate their own database (atlas_demo_<name>, scripts/lib/demo-db.sh).
+MIGRATE_DB ?= atlas
 MIGRATE := docker run --rm -v "$(CURDIR)/migrations:/migrations" migrate/migrate:v4.18.3 \
 	-path=/migrations -database "postgres://atlas:atlas@host.docker.internal:5432/$(MIGRATE_DB)?sslmode=disable"
 
