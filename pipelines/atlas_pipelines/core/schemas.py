@@ -439,6 +439,39 @@ INDEX_MONTHLY: dict[str, tuple[pl.DataType, bool]] = {
     "methodology_version": (pl.String, False),
 }
 
+# gold.features (PHASE_D_PLAN.md §10, D1): one point-in-time feature row per interval of the delivery
+# day, built only from values available at as_of (gate closure on D-1; forecast/availability.py).
+# Missing inputs are null, never filled. snapshot_ids: content hashes of every input read.
+FEATURES: dict[str, tuple[pl.DataType, bool]] = {
+    "market": (pl.String, False),
+    "zone": (pl.String, False),
+    "delivery_date": (pl.Date, False),
+    "interval_start_utc": (UTC, False),
+    "interval_minutes": (pl.Int16, False),
+    "interval_of_day": (pl.Int16, False),
+    "local_hour": (pl.Int8, False),
+    "local_minute": (pl.Int8, False),
+    "weekday": (pl.Int8, False),
+    "month": (pl.Int8, False),
+    "is_weekend": (pl.Boolean, True),
+    "is_public_holiday": (pl.Boolean, True),
+    "is_special_day": (pl.Boolean, True),         # only if announced by as_of
+    "dst_transition": (pl.String, True),
+    "price_d1": (pl.Float64, True),
+    "price_d2": (pl.Float64, True),
+    "price_d3": (pl.Float64, True),
+    "price_d7": (pl.Float64, True),
+    "d1_mean": (pl.Float64, True),
+    "d1_min": (pl.Float64, True),
+    "d1_max": (pl.Float64, True),
+    "d7_mean": (pl.Float64, True),
+    "load_fc_mw": (pl.Float64, True),
+    "feature_set": (pl.String, False),
+    "as_of": (UTC, False),
+    "snapshot_ids": (pl.String, False),
+}
+
+
 # silver.ancillary_prices (PHASE_AB_PLAN.md §3.3, B4c; ENTSO-E design note 2026-11-27): the plan's
 # columns plus what real ENTSO-E answers need: area_eic (German reserves are published per TSO
 # area), quantity_mw (reserve capacity procured), price_type, doc_status (imbalance final vs

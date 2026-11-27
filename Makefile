@@ -298,6 +298,9 @@ demo-c8:       ## as demo-c5, then October's spreads and the monthly cross-marke
 c8-reports:    ## OWNER-RUN after the report backfill: copy the current monthly reports (MONTHS="2025-12 2026-01 ...") to reports/internal/
 	$(ATLAS) internal-report --month $(MONTHS) --from-atlas
 
+demo-d1:       ## read-only: one real day's point-in-time feature frame (ZONE=DE_LU DAY=2026-11-20), each input's known_at vs as_of, and the leakage guard refusing D's own prices
+	$(PY) scripts/demo_d1.py $(or $(LAKE_ROOT),lake) $(or $(ZONE),DE_LU) $(or $(DAY),2026-11-20)
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 
