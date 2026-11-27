@@ -1,0 +1,24 @@
+# Phase D live shadow forecasting (D8; ADR-D06). Applied with (OWNER-RUN, after every worker runs code
+# that knows these pipelines):
+#   python -m atlas_pipelines schedules apply config/schedules/shadow.yaml
+# The shadow run is at 11:00 Brussels on D-1 (owner Q2): one hour before the 12:00 day-ahead gate closure,
+# after the 09:30 load/generation fetch (first-seen forecasts) and the 00 UTC weather run. catchup: false
+# on purpose: a missed fire is a miss, never made up later (the task would refuse it anyway). Each run
+# takes ~81 s per zone on the owner's machine (dry run, DE_LU, 2026-11-28). Scoring runs the morning
+# after delivery (D+1 10:00) and records misses.
+version: 1
+schedules:
+  shadow_entsoe_daily:
+    why: live forecasts of tomorrow's day-ahead prices before gate closure (immutable track record, D8)
+    cron: "0 11 * * *"
+    tz: Europe/Brussels
+    offset_days: 1
+    catchup: false
+    start: 2026-11-30
+  shadow_score_entsoe_daily:
+    why: settle yesterday's shadow forecasts at actual prices through the Phase C harness; record misses
+    cron: "0 10 * * *"
+    tz: Europe/Brussels
+    offset_days: -1
+    catchup: true
+    start: 2026-11-30

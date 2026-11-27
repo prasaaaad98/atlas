@@ -472,6 +472,55 @@ FEATURES: dict[str, tuple[pl.DataType, bool]] = {
 }
 
 
+# gold.forecasts (PHASE_D_PLAN.md §6, §10; D8, ADR-D06): live shadow forecasts, written before gate
+# closure and never overwritten or backfilled. One row per interval x model. model_version names the
+# training cutoff (weekly retrain, owner Q1); run_at < as_of always (checked on write and on scoring).
+FORECASTS: dict[str, tuple[pl.DataType, bool]] = {
+    "market": (pl.String, False),
+    "zone": (pl.String, False),
+    "delivery_date": (pl.Date, False),
+    "interval_start_utc": (UTC, False),
+    "interval_minutes": (pl.Int16, False),
+    "model_id": (pl.String, False),
+    "model_version": (pl.String, False),
+    "run_kind": (pl.String, False),               # shadow
+    "as_of": (UTC, False),                        # gate closure on D-1
+    "run_at": (UTC, False),                       # when the forecast was made (< as_of)
+    "train_cutoff": (pl.Date, False),             # last day of training data
+    "q05": (pl.Float64, False),
+    "q10": (pl.Float64, False),
+    "q25": (pl.Float64, False),
+    "q50": (pl.Float64, False),
+    "q75": (pl.Float64, False),
+    "q90": (pl.Float64, False),
+    "q95": (pl.Float64, False),
+    "crossing_rate_raw": (pl.Float64, False),
+    "feature_missing": (pl.String, False),        # inputs missing at as_of (comma list, "" if none)
+    "feature_snapshot_ids": (pl.String, False),
+}
+
+# gold.shadow_scores (D8): each shadow forecast settled after D's prices are known. status = scored |
+# miss (no forecast was made before gate closure: a miss stays a miss, never backfilled).
+SHADOW_SCORES: dict[str, tuple[pl.DataType, bool]] = {
+    "zone": (pl.String, False),
+    "delivery_date": (pl.Date, False),
+    "model_id": (pl.String, False),
+    "model_version": (pl.String, True),
+    "status": (pl.String, False),
+    "mae": (pl.Float64, True),
+    "rmse": (pl.Float64, True),
+    "crps": (pl.Float64, True),
+    "coverage50": (pl.Float64, True),
+    "coverage90": (pl.Float64, True),
+    "rank_corr": (pl.Float64, True),
+    "spec_id": (pl.String, True),
+    "revenue": (pl.Float64, True),                # settled at actual prices, EUR
+    "perfect_revenue": (pl.Float64, True),
+    "capture": (pl.Float64, True),
+    "forecast_hash": (pl.String, True),
+}
+
+
 # silver.ancillary_prices (PHASE_AB_PLAN.md §3.3, B4c; ENTSO-E design note 2026-11-27): the plan's
 # columns plus what real ENTSO-E answers need: area_eic (German reserves are published per TSO
 # area), quantity_mw (reserve capacity procured), price_type, doc_status (imbalance final vs

@@ -28,3 +28,17 @@ def test_sim_schedules_name_real_pipelines_and_keep_the_publishing_lag():
     assert (rep["partition_grain"], rep["partition_offset_months"]) == ("month", -1)
     # the report (day 5) runs after the index's final rebuild (3 days after the month ended)
     assert int(schedules["report_entsoe_monthly"]["cron"].split()[2]) > 1 + index["refetch_after_days"][0]
+
+
+def test_shadow_schedules_run_before_gate_closure_and_never_catch_up():
+    """D8: the shadow run fires for tomorrow before the registry's gate closure and never catches up
+    (a late forecast is a miss, ADR-D06); scoring runs for yesterday."""
+    registry = load_registry(REPO / "config" / "markets")
+    schedules = load_schedules(REPO / "config" / "schedules" / "shadow.yaml")
+    assert set(schedules) <= set(build_pipelines(registry))
+    sh = schedules["shadow_entsoe_daily"]
+    gate = registry["entsoe"].product("DAM").gate_closure_local
+    assert sh["catchup"] is False and sh["offset_days"] == 1 and sh["tz"] == registry["entsoe"].timezone
+    hh, mm = (int(x) for x in sh["cron"].split()[1::-1])
+    assert (hh, mm) < tuple(int(x) for x in gate.split(":"))
+    assert schedules["shadow_score_entsoe_daily"]["offset_days"] == -1

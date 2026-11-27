@@ -33,9 +33,14 @@ def atlas_index() -> dict | None:
 
 
 class LakeReader:
-    def __init__(self, lake: str, market, zone: str, index: dict | None = None, mode: str = "history"):
+    def __init__(self, lake: str, market, zone: str, index: dict | None = None, mode: str = "history",
+                 resolve=None):
+        """resolve(asset, key) -> pointer dict or None: Atlas tasks pass ctx.resolve_input; otherwise the
+        Atlas index (when given) and then the local runner's pointers are used."""
         self.lake, self.market, self.zone, self.mode = lake, market, zone, mode
         self.index = index
+        self.resolve = resolve
+        self.tampered: list[dict] = []
         self.rules = load_rules()
         self._cache: dict = {}
         self._days: dict = {}
@@ -46,12 +51,17 @@ class LakeReader:
     def _read(self, asset: str, key: str):
         if (asset, key) in self._cache:
             return self._cache[(asset, key)]
-        p = (self.index or {}).get((asset, key)) or read_pointer(self.lake, asset, key)
+        if self.resolve is not None:
+            p = self.resolve(asset, key)
+        else:
+            p = (self.index or {}).get((asset, key)) or read_pointer(self.lake, asset, key)
         out = None
         if p:
             f = Path(self.lake) / p["uri"]
             if f.is_file() and sha256_file(f) == p["content_hash"]:
                 out = (pl.read_parquet(f), p["content_hash"])
+            else:
+                self.tampered.append({"asset": asset, "partition": key})
         self._cache[(asset, key)] = out
         return out
 
@@ -63,6 +73,11 @@ class LakeReader:
 
     def calendar(self, d: date):
         return self._read(self.assets["calendar"], f"{d.year}-01-01")
+
+    def features(self, d: date, mode: str | None = None):
+        """FeatureFrame for delivery day d through the availability gate (mode defaults to the reader's)."""
+        gate = Gate(self.rules, self.market, self.zone, d, mode or self.mode)
+        return F.build_frame(self.market, self.zone, d, gate, self.prices, self.demand, self.calendar)
 
     def day_data(self, d: date):
         """(features of d, actual prices of d, input ids) or None. Cached per day."""

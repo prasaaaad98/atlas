@@ -330,6 +330,9 @@ demo-d3:       ## read-only: LEAR vs the naive baselines, walk-forward with week
 demo-d4:       ## read-only: LightGBM quantiles (5 seeds) vs LEAR and the naive baselines, walk-forward weekly refits (ZONE=DE_LU D4_FROM=2024-01-01 D4_TO=2024-03-31); DM vs LEAR; seed spread
 	$(ATLAS) forecast backtest --zone $(or $(ZONE),DE_LU) --from $(or $(D4_FROM),2024-01-01) --to $(or $(D4_TO),2024-03-31) --models naive,lear,lgbm --seeds 0,1,2,3,4 --reference lear --train-days 1092 --from-atlas --out reports/forecast/backtests/demo-d4
 
+demo-d8:       ## read-only DRY RUN of the next shadow forecast on the real lake (ZONE=DE_LU): live-mode inputs, models, run time vs gate closure; writes nothing (refuses after gate closure, like the task)
+	$(PY) scripts/demo_d8.py $(or $(LAKE_ROOT),lake) $(or $(ZONE),DE_LU)
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 
