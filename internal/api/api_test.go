@@ -134,3 +134,20 @@ func TestWorkerEndpointsContract(t *testing.T) {
 		t.Errorf("unknown attempt: %d, want 404", code)
 	}
 }
+
+// POST /claim with "pipelines": a worker that doesn't declare the run's
+// pipeline gets 204 (the task waits for one that does); bad lists are 400.
+func TestClaimDeclaredPipelinesOverHTTP(t *testing.T) {
+	srv := server(t)
+	call(t, srv, "POST", "/pipelines", pipelineJSON)
+	call(t, srv, "POST", "/runs", runJSON("k1", "2026-11-24"))
+	if code, _ := call(t, srv, "POST", "/claim", `{"worker_id":"w1","pipelines":["some_other_pipeline"]}`); code != 204 {
+		t.Fatalf("claim for another pipeline: %d, want 204", code)
+	}
+	if code, body := call(t, srv, "POST", "/claim", `{"worker_id":"w1","pipelines":[""]}`); code != 400 || body["error"] != "invalid_request" {
+		t.Fatalf("empty pipeline name: %d %v, want 400 invalid_request", code, body)
+	}
+	if code, c := call(t, srv, "POST", "/claim", `{"worker_id":"w2","pipelines":["some_other_pipeline","demo_grid"]}`); code != 200 || c["task"] != "fetch" {
+		t.Fatalf("claim declaring the pipeline: %d %v", code, c)
+	}
+}

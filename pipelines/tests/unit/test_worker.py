@@ -234,3 +234,29 @@ def test_long_poll_claim_sends_wait_and_never_sleeps(lake):
     n = work(AtlasClient(fake.send), one_task_pipeline(lambda ctx: ([], [])), lake, "w",
              max_tasks=1, wait_seconds=20, sleep=slept.append)
     assert n == 1 and fake.calls[0][1] == "/claim?wait=20" and not slept
+
+
+def test_claim_declares_the_pipelines_this_worker_can_run(lake):
+    fake = FakeAtlas([])
+    run_one(AtlasClient(fake.send), {**one_task_pipeline(lambda ctx: ([], [])), **one_task_pipeline(lambda ctx: ([], []), "q")},
+            lake, "w1")
+    [(_, _, body)] = fake.calls
+    assert body["pipelines"] == ["p", "q"]
+
+
+def test_old_control_plane_without_the_field_falls_back_once_and_remembers(lake):
+    """Failure mode: a restarted worker meets a control plane from before the field (strict JSON → 400).
+    It must still claim, not crash, and stop sending the field."""
+    class OldAtlas(FakeAtlas):
+        def send(self, method, path, body):
+            if path.split("?")[0] == "/claim" and "pipelines" in body:
+                self.calls.append((method, path, body))
+                return 400, {"error": "invalid_json", "detail": 'json: unknown field "pipelines"'}
+            return super().send(method, path, body)
+
+    fake = OldAtlas([])
+    client = AtlasClient(fake.send)
+    pipes = one_task_pipeline(lambda ctx: ([], []))
+    assert run_one(client, pipes, lake, "w1") is None and run_one(client, pipes, lake, "w1") is None
+    claims = [b for _, p, b in fake.calls if p.startswith("/claim")]
+    assert ["pipelines" in b for b in claims] == [True, False, False]

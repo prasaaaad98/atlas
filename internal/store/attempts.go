@@ -19,6 +19,10 @@
 //   - Terminal states are final: domain.Next refuses any event on them.
 //   - Run status is derived, never set: syncRunStatus recomputes it from all
 //     task states in the same transaction.
+//   - A worker that declares its pipelines (ClaimRequest.Pipelines) is never
+//     leased a task of any other pipeline, so a worker running older code
+//     can't claim and permanently fail a pipeline it doesn't know
+//     (unknown_task). Workers that send no list claim anything (as before).
 //
 // Lock order (deadlock freedom): every transaction here locks the TASK row
 // first and the RUN row second. Two transactions can therefore never wait for
@@ -54,7 +58,13 @@ var outcomes = map[string]bool{"succeeded": true, "failed_definite": true, "unkn
 type ClaimRequest struct {
 	WorkerID     string `json:"worker_id"`
 	LeaseSeconds int    `json:"lease_seconds,omitempty"`
+	// Pipelines this worker can run. Empty or omitted: any pipeline (workers
+	// from before this field). Names only: a worker that knows a pipeline is
+	// trusted to run its registered version.
+	Pipelines []string `json:"pipelines,omitempty"`
 }
+
+const maxClaimPipelines = 1000
 
 // Claim is what a worker needs to run one task attempt.
 type Claim struct {
@@ -86,6 +96,18 @@ func (s *Store) Claim(ctx context.Context, req ClaimRequest) (Claim, bool, error
 	}
 	if req.LeaseSeconds < minLeaseSeconds || req.LeaseSeconds > maxLeaseSeconds {
 		return Claim{}, false, fmt.Errorf("%w: lease_seconds must be %d..%d", ErrInvalid, minLeaseSeconds, maxLeaseSeconds)
+	}
+	if len(req.Pipelines) > maxClaimPipelines {
+		return Claim{}, false, fmt.Errorf("%w: at most %d pipelines per claim", ErrInvalid, maxClaimPipelines)
+	}
+	for _, p := range req.Pipelines {
+		if p == "" || len(p) > 200 {
+			return Claim{}, false, fmt.Errorf("%w: pipeline names must be 1..200 chars", ErrInvalid)
+		}
+	}
+	var declared []string // nil = any pipeline; passed as NULL
+	if len(req.Pipelines) > 0 {
+		declared = req.Pipelines
 	}
 	s.workersSeen.Saw(req.WorkerID) // liveness for the uptime record, even if nothing is ready
 	next, err := domain.Next(domain.Ready, domain.EvClaim)
@@ -131,9 +153,14 @@ func (s *Store) Claim(ctx context.Context, req ClaimRequest) (Claim, bool, error
 			  -- coalesce: a NULL array would make "NOT (key = ANY(NULL))" NULL and hide every keyed task.
 			  AND (t.limit_key IS NULL OR (NOT (t.limit_key = ANY(coalesce($1::text[], '{}')))
 			       AND NOT EXISTS (SELECT 1 FROM limit_keys k WHERE k.key = t.limit_key AND k.paused_until > now())))
+			  -- Only pipelines the worker declared (NULL = any). The run row is read,
+			  -- not locked: "OF t" keeps the lock on the task alone, and a run's
+			  -- pipeline_name never changes, so this filter can't race.
+			  AND ($2::text[] IS NULL OR EXISTS (SELECT 1 FROM workflow_runs r
+			       WHERE r.id = t.run_id AND r.pipeline_name = ANY($2::text[])))
 			ORDER BY t.priority_rank, t.deadline_at NULLS LAST, t.available_at, t.id
 			LIMIT 1
-			FOR NO KEY UPDATE OF t SKIP LOCKED`, full,
+			FOR NO KEY UPDATE OF t SKIP LOCKED`, full, declared,
 		).Scan(&c.TaskID, &c.RunID, &c.TaskName, &attemptCount, &token, &c.PriorityClass, &c.AssetOutputs,
 			&checkpoint, &limitKey)
 		if errors.Is(err, pgx.ErrNoRows) {

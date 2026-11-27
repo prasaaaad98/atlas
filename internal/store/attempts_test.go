@@ -8,7 +8,9 @@
 //   - every attempt is a new row; a retry gets attempt 2 and token 2;
 //   - two workers completing a run's last two tasks at once leave the run
 //     SUCCEEDED (the run-row lock in syncRunStatus), repeated many times;
-//   - the claim query uses the tasks_claim partial index.
+//   - the claim query uses the tasks_claim partial index;
+//   - a worker that declares its pipelines is never leased another pipeline's
+//     task (the unknown_task failure mode); one that declares none claims any.
 package store
 
 import (
@@ -349,5 +351,59 @@ func TestClaimValidation(t *testing.T) {
 	}
 	if _, _, err := s.Claim(context.Background(), ClaimRequest{WorkerID: "w"}); err != nil {
 		t.Fatalf("empty queue: %v", err)
+	}
+}
+
+// A worker that declares its pipelines never gets another pipeline's task;
+// that task stays READY for a worker that knows it. Failure mode prevented: an
+// old worker claiming a new pipeline's task and failing it as unknown_task.
+func TestClaimOnlyDeclaredPipelines(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	mustRegister(t, s, wideDef("old_pipe", 1, 1))
+	mustRegister(t, s, wideDef("new_pipe", 1, 1))
+	mustSubmit(t, s, "new_pipe", "2026-11-01", "live") // live: first in claim order
+	mustSubmit(t, s, "old_pipe", "2026-11-01", "backfill")
+
+	old := ClaimRequest{WorkerID: "old-worker", Pipelines: []string{"old_pipe"}}
+	c, ok, err := s.Claim(ctx, old)
+	if err != nil || !ok || c.PipelineName != "old_pipe" {
+		t.Fatalf("old worker got %q ok=%v err=%v, want old_pipe", c.PipelineName, ok, err)
+	}
+	if _, ok, err := s.Claim(ctx, old); err != nil || ok {
+		t.Fatalf("old worker claimed again: ok=%v err=%v (new_pipe must stay for another worker)", ok, err)
+	}
+	var status string
+	if err := s.pool.QueryRow(ctx, `SELECT t.status FROM tasks t JOIN workflow_runs r ON r.id = t.run_id
+		WHERE r.pipeline_name = 'new_pipe'`).Scan(&status); err != nil || status != "READY" {
+		t.Fatalf("new_pipe task status %q err=%v, want READY", status, err)
+	}
+	c, ok, err = s.Claim(ctx, ClaimRequest{WorkerID: "new-worker", Pipelines: []string{"old_pipe", "new_pipe"}})
+	if err != nil || !ok || c.PipelineName != "new_pipe" {
+		t.Fatalf("new worker got %q ok=%v err=%v, want new_pipe", c.PipelineName, ok, err)
+	}
+}
+
+// No list = any pipeline (workers from before the field), in normal claim order.
+func TestClaimWithoutDeclaredPipelinesTakesAny(t *testing.T) {
+	s := newStore(t)
+	mustRegister(t, s, wideDef("a_pipe", 1, 1))
+	mustSubmit(t, s, "a_pipe", "2026-11-01", "live")
+	if c := mustClaim(t, s, "legacy"); c.PipelineName != "a_pipe" {
+		t.Fatalf("got %q", c.PipelineName)
+	}
+}
+
+func TestClaimPipelinesValidation(t *testing.T) {
+	s := newStore(t)
+	long := strings.Repeat("p", 201)
+	many := make([]string, maxClaimPipelines+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("p%d", i)
+	}
+	for _, ps := range [][]string{{""}, {long}, many} {
+		if _, _, err := s.Claim(context.Background(), ClaimRequest{WorkerID: "w", Pipelines: ps}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("pipelines len=%d: err=%v, want ErrInvalid", len(ps), err)
+		}
 	}
 }

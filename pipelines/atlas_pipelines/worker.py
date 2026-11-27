@@ -193,7 +193,17 @@ def _iso(value: str) -> str:
 def run_one(client: AtlasClient, pipelines: dict[str, Pipeline], lake_root: str, worker_id: str,
             lease_seconds: int = 30, wait_seconds: float = 0) -> Outcome | None:
     path = f"/claim?wait={wait_seconds:g}" if wait_seconds > 0 else "/claim"
-    status, claim = client.call("POST", path, {"worker_id": worker_id, "lease_seconds": lease_seconds})
+    body = {"worker_id": worker_id, "lease_seconds": lease_seconds}
+    # Declare the pipelines this worker can run, so Atlas never leases it a task of a pipeline it
+    # doesn't know (which it could only fail as unknown_task). A control plane from before this
+    # field rejects it (strict JSON, HTTP 400): then claim the old way and remember that.
+    if pipelines and not getattr(client, "legacy_claim", False):
+        status, claim = client.call("POST", path, {**body, "pipelines": sorted(pipelines)})
+        if status == 400 and "unknown field" in str(claim) and "pipelines" in str(claim):
+            client.legacy_claim = True
+            status, claim = client.call("POST", path, body)
+    else:
+        status, claim = client.call("POST", path, body)
     if status == 204:
         return None
     if status != 200:
