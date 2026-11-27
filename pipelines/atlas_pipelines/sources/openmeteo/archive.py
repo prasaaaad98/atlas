@@ -67,6 +67,12 @@ class Location:
         return f"{self.market}_{self.zone.lower()}"
 
 
+def fixture_stem(loc: Location, day) -> str:
+    """Saved-fixture name. It includes the point, so a changed point (owner decision 2026-11-27)
+    gets new files beside the old ones; raw files are never overwritten."""
+    return f"{loc.slug}_{day.isoformat()}_{loc.latitude:.2f}_{loc.longitude:.2f}"
+
+
 def load_locations(path: Path, registry: dict[str, Market], only_loaded_markets: bool = False) -> list[Location]:
     """Load and validate weather points. With only_loaded_markets, points for
     markets absent from `registry` are skipped (tests load a dummy registry)."""

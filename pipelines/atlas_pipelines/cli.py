@@ -614,7 +614,7 @@ def fetch_fixture(args, registry) -> int:
     loc = locations[args.location]
     day: date = parse_partition_date(args.date)
     out_dir = Path(args.out) / "openmeteo"
-    stem = f"{loc.market}_{loc.zone.lower()}_{day.isoformat()}"
+    stem = archive.fixture_stem(loc, day)  # includes the point: a new point never overwrites old files
     body_path, meta_path = out_dir / f"{stem}.json", out_dir / f"{stem}.meta.json"
     if body_path.exists() or meta_path.exists():
         print(f"refusing to overwrite {body_path}")
@@ -629,6 +629,7 @@ def fetch_fixture(args, registry) -> int:
     body_path.write_bytes(res.body)
     meta = {
         "source": "openmeteo", "location_id": loc.id, "date": day.isoformat(),
+        "point": {"latitude": loc.latitude, "longitude": loc.longitude, "label": loc.label},
         "url": res.url_redacted, "http_status": res.status, "outcome": res.outcome,
         "fetched_at": iso_utc(datetime.now(timezone.utc)), "sha256": sha256_bytes(res.body),
         "bytes": len(res.body), "expected_failed_checks": [],

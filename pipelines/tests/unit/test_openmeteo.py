@@ -89,3 +89,14 @@ def test_weather_pipeline_fans_out_per_location():
         "bronze.openmeteo_archive_hourly__entsoe_es",
         "silver.weather_hourly__entsoe_es",
     )
+
+
+def test_fixture_name_includes_the_point_so_a_new_point_never_overwrites_an_old_file():
+    """Failure case (2026-11-27): after the owner's new points, `make fixture-openmeteo` refused to
+    overwrite the old points' files (same name). Raw files are never overwritten; names differ."""
+    import dataclasses
+    from datetime import date as _date
+    loc = next(l for l in LOCATIONS if l.id == "entsoe:ES")
+    old = dataclasses.replace(loc, latitude=40.42, longitude=-3.70)  # the earlier ES point (Madrid)
+    a, b = archive.fixture_stem(loc, _date(2026, 11, 18)), archive.fixture_stem(old, _date(2026, 11, 18))
+    assert a != b and a.startswith("entsoe_es_2026-11-18_") and b == "entsoe_es_2026-11-18_40.42_-3.70"
