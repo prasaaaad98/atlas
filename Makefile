@@ -339,6 +339,19 @@ demo-d5:       ## read-only: CQR recalibration (LEAR, LightGBM s0) and the IQR d
 demo-d7:       ## read-only: rolling 48 h planning vs the daily 50% reset for every model of the demo-d5 backtest (run make demo-d5 first): money per spec, perfect-foresight rolling bound
 	$(ATLAS) forecast rolling --zone $(or $(ZONE),DE_LU) --backtest reports/forecast/backtests/demo-d5 --from-atlas
 
+serve:         ## D10: read-only serving API on 127.0.0.1:8090 (views over lake/catalog.duckdb; rebuild with make lake-catalog-atlas)
+	$(ATLAS) serve --port $(or $(PORT),8090)
+
+lake-catalog-atlas: ## rebuild lake/catalog.duckdb from Atlas's current pointers (what the serving views read)
+	$(ATLAS) catalog --from-atlas
+
+dashboard-venv: ## once: dashboard/.venv with Streamlit (pins in dashboard/constraints.txt)
+	python -m venv dashboard/.venv
+	$(firstword $(wildcard dashboard/.venv/Scripts/python.exe dashboard/.venv/bin/python)) -m pip install -r dashboard/constraints.txt
+
+dashboard:     ## D10: internal Streamlit dashboard on localhost (needs make serve running in another terminal)
+	$(firstword $(wildcard dashboard/.venv/Scripts/python.exe dashboard/.venv/bin/python)) -m streamlit run dashboard/app.py --server.address 127.0.0.1 --server.port $(or $(DASH_PORT),8501) --browser.gatherUsageStats false
+
 demo-b4c:      ## offline: ENTSO-E reserve capacity + imbalance prices on the real local-only answers (codes from the official code list)
 	$(PY) -m pytest -v -c pipelines/pyproject.toml pipelines/tests/golden/test_entsoe_balancing_golden.py pipelines/tests/unit/test_entsoe_balancing_pipeline.py
 

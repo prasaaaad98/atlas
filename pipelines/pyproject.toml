@@ -44,6 +44,11 @@
 #                               list 2026-11-27. Rejected: XGBoost/CatBoost (no advantage for this tabular task
 #                               worth a second stack); sklearn HistGradientBoosting (slower quantile fits, fewer
 #                               determinism controls).
+#   fastapi 0.162.5 (MIT) + uvicorn 0.54.0 (BSD-3-Clause)  D10 read-only serving API on localhost
+#                               (ADR-D08). Optional group `serving`, installed in the main venv with
+#                               pipelines/constraints-serving.txt (14 pins, transitive releases before 2026-11-13).
+#                               Rejected: a hand-written http.server API (no validation, more code to verify);
+#                               Flask (no typed query parameters). Streamlit lives in dashboard/.venv, not here.
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
@@ -71,6 +76,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest==9.2.0", "hypothesis==6.170.15"]
 pypsa = ["pypsa==1.4.0"]
+serving = ["fastapi==0.162.5", "uvicorn==0.54.0"]
 
 [tool.setuptools.packages.find]
 include = ["atlas_pipelines*"]

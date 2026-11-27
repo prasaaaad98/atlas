@@ -141,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     fb.add_argument("--calibration-days", type=int, default=56, help="CQR (<model>_cqr): held-out calibration days")
     fb.add_argument("--from-atlas", action="store_true", help="read through Atlas's current pointers")
     fb.add_argument("--out", default=None)
+    sv = sub.add_parser("serve", help="D10: read-only serving API on 127.0.0.1 (the only data contract for UIs)")
+    sv.add_argument("--port", type=int, default=8090)
     ir = sub.add_parser("internal-report", help="C8: copy the current monthly cross-market report to reports/internal/")
     ir.add_argument("--month", nargs="+", required=True, help="YYYY-MM (one or more)")
     ir.add_argument("--from-atlas", action="store_true", help="use Atlas's current pointers (ATLAS_URL)")
@@ -195,6 +197,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "sim":
         return sim_command(args, lake, registry)
+
+    if args.cmd == "serve":
+        from atlas_pipelines.serving.api import serve
+        print(f"serving API on http://127.0.0.1:{args.port} (internal; views over {lake}/catalog.duckdb)")
+        serve(lake, port=args.port)
+        return 0
 
     if args.cmd == "forecast":
         return forecast_command(args, lake, registry)
