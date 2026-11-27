@@ -17,3 +17,6 @@ min_spread_per_mwh: 0.0
 degradation_cost_per_mwh: 0.0
 availability: 1.0
 grid_limit_mw: 1.0
+# Reserved for Phase E long-horizon runs; must stay 0 / none in Phase C (PHASE_C_PLAN.md §4.6).
+capacity_fade_per_year: 0.0
+augmentation: none

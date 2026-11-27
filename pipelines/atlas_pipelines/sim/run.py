@@ -25,6 +25,7 @@ from atlas_pipelines.sim import optimise
 from atlas_pipelines.sim.battery import BatterySpec
 from atlas_pipelines.sim.settle import settle
 
+PRICE_SOURCES = ("actual", "forecast", "scenario")
 METHODOLOGY_VERSION = "vbi-1"   # methodology v1 (docs/methodology/virtual-battery-index-v1.md); v0 was the C0 draft
 TOL = 1e-6
 
@@ -41,9 +42,14 @@ def day_complete(prices: pl.DataFrame, local_date: date, expected_intervals: int
 
 
 def run_day(decide: pl.DataFrame, settle_on: pl.DataFrame, specs: list[BatterySpec], foresight: str,
-            local_date: date, expected_intervals: int, input_ids: list[str]) -> tuple[pl.DataFrame, pl.DataFrame, list[CheckResult]]:
+            local_date: date, expected_intervals: int, input_ids: list[str], *, price_source: str = "actual",
+            scenario_id: str | None = None, price_basis: str = "nominal") -> tuple[pl.DataFrame, pl.DataFrame, list[CheckResult]]:
     """decide / settle_on: price rows (interval_start_utc, interval_minutes, local_date, price, market,
-    zone, currency) for the same intervals. Returns (dispatch rows, daily rows, checks)."""
+    zone, currency) for the same intervals. Returns (dispatch rows, daily rows, checks).
+    price_source/scenario_id/price_basis label what settle_on is (§4.6); nothing here depends on
+    the lake, Atlas, or the date being in the past, so Phase E can pass scenario prices for 2040."""
+    if price_source not in PRICE_SOURCES or (scenario_id is None) != (price_source != "scenario")             or not (price_basis == "nominal" or (price_basis.startswith("real-") and price_basis[5:].isdigit())):
+        raise ValueError(f"bad price labels: source={price_source!r} scenario={scenario_id!r} basis={price_basis!r}")
     checks = [day_complete(settle_on, local_date, expected_intervals)]
     if foresight != "perfect":
         checks.append(day_complete(decide, local_date, expected_intervals))
@@ -87,6 +93,7 @@ def run_day(decide: pl.DataFrame, settle_on: pl.DataFrame, specs: list[BatterySp
                              "discharge_mw": round(float(sch.discharge_mw[i]), 6), "soc_mwh": round(float(sch.soc_mwh[i]), 6),
                              "price": float(p[i]), "settle_price": float(sp[i]), "methodology_version": METHODOLOGY_VERSION})
         daily.append({"market": market, "zone": zone, "local_date": local_date, "spec_id": spec.spec_id, "foresight": foresight,
+                      "price_source": price_source, "scenario_id": scenario_id, "price_basis": price_basis,
                       "revenue": round(st.revenue, 4), "charge_cost": round(st.charge_cost, 4),
                       "discharge_revenue": round(st.discharge_revenue, 4),
                       "energy_charged_mwh": round(st.energy_charged_mwh, 6), "energy_discharged_mwh": round(st.energy_discharged_mwh, 6),

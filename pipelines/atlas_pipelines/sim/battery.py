@@ -20,6 +20,9 @@ FIELDS = ("spec_id", "power_mw", "duration_h", "round_trip_efficiency", "efficie
           "soc_min_frac", "soc_max_frac", "soc_start_frac", "soc_end_frac", "max_cycles_per_day",
           "cycle_cap_scales_with_day_length", "min_spread_per_mwh", "degradation_cost_per_mwh",
           "availability", "grid_limit_mw")
+# Reserved for Phase E long-horizon runs (PHASE_C_PLAN.md §4.6): in the schema and validated now,
+# disabled in Phase C. Optional in YAML (defaults below) so older specs still load.
+RESERVED = {"capacity_fade_per_year": 0.0, "augmentation": "none"}
 
 
 class SpecError(ValueError):
@@ -43,6 +46,8 @@ class BatterySpec:
     degradation_cost_per_mwh: float
     availability: float
     grid_limit_mw: float
+    capacity_fade_per_year: float = 0.0
+    augmentation: str = "none"
 
     @property
     def energy_mwh(self) -> float:
@@ -66,10 +71,14 @@ class BatterySpec:
 
 def from_dict(raw: dict, where: str = "spec") -> BatterySpec:
     missing = [k for k in FIELDS if k not in raw]
-    extra = sorted(set(raw) - set(FIELDS))
+    extra = sorted(set(raw) - set(FIELDS) - set(RESERVED))
     if missing or extra:
         raise SpecError(f"{where}: missing {missing}, unknown {extra}")
-    s = BatterySpec(**{k: raw[k] for k in FIELDS})
+    s = BatterySpec(**{k: raw[k] for k in FIELDS}, **{k: raw.get(k, v) for k, v in RESERVED.items()})
+    fade = s.capacity_fade_per_year
+    if not isinstance(fade, (int, float)) or isinstance(fade, bool) or fade != 0 or s.augmentation != "none":
+        raise SpecError(f"{where}: capacity_fade_per_year must be 0 and augmentation 'none' in Phase C "
+                        "(reserved for Phase E long-horizon runs)")
     nums = {k: getattr(s, k) for k in FIELDS if k not in ("spec_id", "efficiency_applied_on", "cycle_cap_scales_with_day_length")}
     if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in nums.values()):
         raise SpecError(f"{where}: numeric fields must be numbers")

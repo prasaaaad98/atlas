@@ -672,6 +672,7 @@ def sim_command(args, lake: str, registry) -> int:
     from atlas_pipelines.sim import publishing, study
     from atlas_pipelines.sim.battery import SpecError, load_spec
     from atlas_pipelines.sim.forecasters.base import known_at_rule
+    from atlas_pipelines.sim.forecasters.model_test import MODEL_TEST
     from atlas_pipelines.sim.forecasters.naive import NAIVE
 
     market = registry[args.market]
@@ -695,9 +696,9 @@ def sim_command(args, lake: str, registry) -> int:
         print(f"spec/sweep error: {e}")
         return 2
     wanted = {f.strip() for f in args.foresight.split(",") if f.strip()} - {"perfect"}
-    forecasters = [f for f in NAIVE if f.name in wanted]
+    forecasters = [f for f in (*NAIVE, MODEL_TEST) if f.name in wanted]
     if wanted - {f.name for f in forecasters}:
-        print(f"unknown foresight {sorted(wanted - {f.name for f in forecasters})}; known: perfect, persistence, weekday_lag7")
+        print(f"unknown foresight {sorted(wanted - {f.name for f in forecasters})}; known: perfect, persistence, weekday_lag7, model:test")
         return 2
     ids: dict[str, str] = {}
     zone_load = price_loader(lake, market, args.from_atlas, ids)

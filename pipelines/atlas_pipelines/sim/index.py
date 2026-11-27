@@ -63,7 +63,14 @@ def fx_lookup(rates: pl.DataFrame):
 def build(daily: pl.DataFrame, rates: pl.DataFrame, market: str, zone: str, month_start: date,
           power_mw: dict[str, float]) -> tuple[pl.DataFrame, pl.DataFrame, list[CheckResult]]:
     """daily: gold.sim_daily rows for the zone covering the month and the 90 days before it.
-    rates: silver.fx_rates rows (USD per EUR) up to the month's end. power_mw: {spec_id: MW}."""
+    rates: silver.fx_rates rows (USD per EUR) up to the month's end. power_mw: {spec_id: MW}.
+    Index tables stay actual-only (PHASE_C_PLAN.md §4.6): any sim row not paid at actual prices
+    (a scenario or forecast result, or an old row without the label) blocks the month."""
+    not_actual = (daily.height if "price_source" not in daily.columns
+                  else daily.filter(pl.col("price_source").is_null() | (pl.col("price_source") != "actual")).height)
+    if not_actual:
+        return (pl.DataFrame(), pl.DataFrame(),
+                [CheckResult("index_inputs_actual_only", "blocking", False, {"rows_not_actual": not_actual})])
     days = month_days(month_start)
     fx_at = fx_lookup(rates)
     currencies = sorted(set(daily["currency"].unique().to_list()))

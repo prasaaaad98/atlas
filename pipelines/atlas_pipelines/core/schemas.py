@@ -360,12 +360,18 @@ SIM_DISPATCH: dict[str, tuple[pl.DataType, bool]] = {
     "methodology_version": (pl.String, False),
 }
 
+# price_source / scenario_id / price_basis (PHASE_C_PLAN.md §4.6): what prices the result was paid at.
+# Phase C writes only actual / null / nominal; Phase E scenario runs reuse the same code and table
+# shape in SEPARATE assets, and the index refuses any row that is not actual.
 SIM_DAILY: dict[str, tuple[pl.DataType, bool]] = {
     "market": (pl.String, False),
     "zone": (pl.String, False),
     "local_date": (pl.Date, False),
     "spec_id": (pl.String, False),
     "foresight": (pl.String, False),
+    "price_source": (pl.String, False),       # actual | forecast | scenario
+    "scenario_id": (pl.String, True),         # null unless price_source = scenario
+    "price_basis": (pl.String, False),        # nominal | real-YYYY
     "revenue": (pl.Float64, False),           # settled: Σ settle_price·(discharge − charge)·Δt
     "charge_cost": (pl.Float64, False),
     "discharge_revenue": (pl.Float64, False),

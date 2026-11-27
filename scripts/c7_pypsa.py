@@ -17,7 +17,10 @@ from atlas_pipelines.cli import price_loader
 from atlas_pipelines.core.config import markets_dir
 from atlas_pipelines.core.markets import load_registry
 from atlas_pipelines.defs.sim_entsoe import representative_specs
-from atlas_pipelines.sim import crosscheck, measure, pypsa_check
+from atlas_pipelines.sim import crosscheck, measure
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pipelines" / "tests" / "sim"))
+import pypsa_mapping as pypsa_check  # noqa: E402  (the shared spec->StorageUnit mapping, PHASE_C_PLAN.md §5.3)
 
 lake, first, last, per_zone = sys.argv[1], date.fromisoformat(sys.argv[2]), date.fromisoformat(sys.argv[3]), int(sys.argv[4])
 market = load_registry(markets_dir())["entsoe"]

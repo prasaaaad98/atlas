@@ -95,7 +95,7 @@ def make_sim_task(market: Market, zone: str, *, now: Callable[[], datetime] = _u
         if any(c.severity == "blocking" and not c.passed for c in checks):
             return [], checks
         return [_write_gold(ctx, dispatch, out["sim_dispatch"], "sim_dispatch-1", CODE_VERSION),
-                _write_gold(ctx, daily, out["sim_daily"], "sim_daily-1", CODE_VERSION)], checks
+                _write_gold(ctx, daily, out["sim_daily"], "sim_daily-2", CODE_VERSION)], checks
 
     return TaskDef(f"sim_{slug}", build, asset_outputs=tuple(f"gold.{v}" for v in out.values()), max_attempts=8,
                    retry={"initial_interval_seconds": 300, "backoff_coefficient": 2, "max_interval_seconds": 3600})

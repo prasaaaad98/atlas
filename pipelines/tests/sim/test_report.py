@@ -31,7 +31,7 @@ REVENUE = {"DE_LU": (120.0, 90.0), "ES": (150.0, 135.0), "SE3": (60.0, 30.0)}
 
 
 def _sim(zone, days, perfect, lower):
-    rows = [{"market": "ENTSOE_DAM", "zone": zone, "local_date": d, "spec_id": "rep-2h-v1", "foresight": f,
+    rows = [{"market": "ENTSOE_DAM", "zone": zone, "local_date": d, "spec_id": "rep-2h-v1", "foresight": f, "price_source": "actual", "scenario_id": None, "price_basis": "nominal",
              "revenue": r, "charge_cost": 0.0, "discharge_revenue": 0.0, "energy_charged_mwh": 0.0,
              "energy_discharged_mwh": 0.0, "cycles": 0.0, "upper_bound": 0.0, "hours_in_day": 24.0, "currency": "EUR",
              "solver_status": "optimal", "used_milp": False, "solver_version": "x", "methodology_version": "vbi-0",
