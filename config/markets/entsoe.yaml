@@ -54,6 +54,14 @@ entsoe:
     ES: 10YES-REE------0
     SE3: 10Y1001A1001A46L
 
+  # Phase C (PHASE_C_PLAN.md; owner C0 answers 2026-11-27). publishing_lag_days: a delivery day's
+  # index publishes D+2 at the earliest (Q11). input_wait_hours_from_day_end: our retry policy for
+  # a missing silver input, not an ENTSO-E commitment (like the load/balancing publication rules).
+  simulation:
+    publishing_lag_days: 2
+    input_wait_hours_from_day_end: 48
+    input_wait_status: assumed
+
   # Total load (B4a; sources/entsoe/load.py). Requests: sources/entsoe/requests.py (official guide).
   load:
     # Our retry policy, not an ENTSO-E publication commitment: a day still missing intervals

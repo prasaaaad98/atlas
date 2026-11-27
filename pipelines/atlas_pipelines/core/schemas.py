@@ -320,6 +320,26 @@ BLOCK_PROFILES: dict[str, tuple[pl.DataType, bool]] = {
     "definition_version": (pl.String, False),
 }
 
+# gold.spread_index (PHASE_C_PLAN.md §3, C2): top-bottom spreads per zone and local day.
+# TBn = mean of the n highest hourly means − mean of the n lowest (hours = local clock hours, as in
+# gold.block_profiles). Key (local_date, product). source_hash = the exact silver bytes used.
+SPREAD_INDEX: dict[str, tuple[pl.DataType, bool]] = {
+    "market": (pl.String, False),
+    "zone": (pl.String, False),
+    "local_date": (pl.Date, False),
+    "product": (pl.String, False),            # tb1 | tb2 | tb4
+    "hours_used": (pl.Int8, False),           # n
+    "hours_in_day": (pl.Int8, False),         # 23 / 24 / 25
+    "top_mean_price": (pl.Float64, False),
+    "bottom_mean_price": (pl.Float64, False),
+    "spread_per_mwh": (pl.Float64, False),    # top − bottom, currency per MWh
+    "currency": (pl.String, False),
+    "interval_minutes": (pl.Int16, False),    # resolution of the silver prices averaged (60 / 15)
+    "methodology_version": (pl.String, False),
+    "source_uri": (pl.String, False),
+    "source_hash": (pl.String, False),
+}
+
 # silver.ancillary_prices (PHASE_AB_PLAN.md §3.3, B4c; ENTSO-E design note 2026-11-27): the plan's
 # columns plus what real ENTSO-E answers need: area_eic (German reserves are published per TSO
 # area), quantity_mw (reserve capacity procured), price_type, doc_status (imbalance final vs
