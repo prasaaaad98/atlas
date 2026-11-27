@@ -111,6 +111,19 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("market")
     rc.add_argument("--month", required=True, help="YYYY-MM")
     rc.add_argument("--from-atlas", action="store_true", help="use Atlas's current pointers (ATLAS_URL), not the local runner's")
+    sm_ = sub.add_parser("sim", help="C6: custom battery study (spec, zone, dates, optional sweep)")
+    sm_.add_argument("action", choices=["run"])
+    sm_.add_argument("--spec", required=True, help="battery spec YAML (config/assets/...)")
+    sm_.add_argument("--zone", required=True)
+    sm_.add_argument("--market", default="entsoe")
+    sm_.add_argument("--from", dest="date_from", required=True)
+    sm_.add_argument("--to", dest="date_to", required=True)
+    sm_.add_argument("--foresight", default="perfect,persistence,weekday_lag7",
+                     help="comma list; perfect is always included")
+    sm_.add_argument("--sweep", nargs="*", default=[], help="e.g. duration=1,2,4 rte=0.85,0.88 cycles=1,1.5")
+    sm_.add_argument("--from-atlas", action="store_true", help="read prices through Atlas's current pointers")
+    sm_.add_argument("--out", default=None, help="output folder (default reports/studies/<spec>_<zone>_<from>_<to>)")
+    sm_.add_argument("--public", action="store_true", help="mark the summary public: refused unless the zone passes the publishing gate")
     dq = sub.add_parser("dq-report", help="B6: daily data-quality report from run manifests")
     dq.add_argument("--date", required=True, help="UTC day YYYY-MM-DD (runs finished that day)")
     f = sub.add_parser("fetch-fixture")
@@ -157,6 +170,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"atlas: {e}")
                 return 1
         return reconcile_command(args.market, args.month, lake, pointers)
+
+    if args.cmd == "sim":
+        return sim_command(args, lake, registry)
 
     if args.cmd == "fetch-fixture":
         if args.source == "entsoe":
@@ -637,3 +653,74 @@ def fetch_fixture(args, registry) -> int:
     meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"saved {body_path} ({len(res.body)} bytes)")
     return 0 if res.outcome == "succeeded" else 1
+
+
+def sim_command(args, lake: str, registry) -> int:
+    """C6: run a custom study through the index engine; prices from current silver (hash-checked)."""
+    import os
+    from datetime import date
+    from pathlib import Path
+
+    import polars as pl
+
+    from atlas_pipelines.core.hashing import sha256_file
+    from atlas_pipelines.core.manifest import read_pointer
+    from atlas_pipelines.defs.sim_spreads import simulation_section
+    from atlas_pipelines.sim import publishing, study
+    from atlas_pipelines.sim.battery import SpecError, load_spec
+    from atlas_pipelines.sim.forecasters.base import known_at_rule
+    from atlas_pipelines.sim.forecasters.naive import NAIVE
+
+    market = registry[args.market]
+    if args.zone not in market.zones:
+        print(f"unknown zone {args.zone!r}; {market.id} has {market.zones}")
+        return 2
+    if args.public:
+        try:
+            publishing.require_public(market, [args.zone])
+        except publishing.PublishingError as e:
+            print(f"refused: {e}")
+            return 3
+    try:
+        specs = study.variants(load_spec(Path(args.spec)), study.parse_sweep(args.sweep))
+    except (SpecError, ValueError) as e:
+        print(f"spec/sweep error: {e}")
+        return 2
+    wanted = {f.strip() for f in args.foresight.split(",") if f.strip()} - {"perfect"}
+    forecasters = [f for f in NAIVE if f.name in wanted]
+    if wanted - {f.name for f in forecasters}:
+        print(f"unknown foresight {sorted(wanted - {f.name for f in forecasters})}; known: perfect, persistence, weekday_lag7")
+        return 2
+    asset = f"silver.power_prices__{market.id}_{args.zone.lower()}"
+    if args.from_atlas:
+        from atlas_pipelines.worker import AtlasClient, urllib_send
+        idx = {(p["asset_key"], p["partition_key"]): p
+               for p in atlas_pointers(AtlasClient(urllib_send(os.environ.get("ATLAS_URL", "http://127.0.0.1:8080"))))}
+        pointer = lambda d: idx.get((asset, d.isoformat()))  # noqa: E731
+    else:
+        pointer = lambda d: read_pointer(lake, asset, d.isoformat())  # noqa: E731
+    ids, cache = {}, {}
+
+    def load(d):
+        if d in cache:
+            return cache[d]
+        p = pointer(d)
+        df = None
+        if p:
+            f = Path(lake) / p["uri"]
+            if f.is_file() and sha256_file(f) == p["content_hash"]:
+                df = pl.read_parquet(f)
+                ids[d.isoformat()] = p["content_hash"]
+        cache[d] = df
+        return df
+
+    first, last = date.fromisoformat(args.date_from), date.fromisoformat(args.date_to)
+    sec = simulation_section(market)
+    daily, skipped = study.run_study(specs, args.zone, first, last, load, ids, market, forecasters,
+                                     known_at_rule(sec["price_known_at"], market.tz))
+    month = study.monthly(daily, specs)
+    out = Path(args.out or Path("reports") / "studies" / f"{specs[0].spec_id.split('[')[0]}_{args.zone}_{first}_{last}")
+    summary = study.write(out, daily, month, specs, args.zone, first, last, skipped, args.public)
+    print(summary.read_text(encoding="utf-8"))
+    print(f"written: {out} ({daily.height} daily rows, {len(skipped)} day(s) skipped)")
+    return 0 if daily.height else 1

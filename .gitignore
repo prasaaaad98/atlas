@@ -51,3 +51,5 @@ test
 /config/assets/custom/
 # ECB reference rates (C5): local until the owner decides to commit them (ECB reuse needs attribution).
 /pipelines/tests/fixtures/ecb/
+# C6 study outputs and C8 internal reports: generated, never committed.
+/reports/
