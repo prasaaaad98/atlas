@@ -167,6 +167,34 @@ for m in months:
     cells = [f"{sum(v for d, v in res[k].items() if m <= d < nxt) / n_days * 365:,.0f}" for k in ((1, 1), (1, 2), (2, 1), (2, 2))]
     L.append(f"| {m:%Y-%m} | " + " | ".join(cells) + f" | {n_days} |")
 
+# ISEA's DA series as downloaded by the owner (2026-11-27) from battery-charts.de/revenue-index:
+# system type 2 h, cycle limit 2 per day (the dashboard selection in the owner's screenshot; the CSV
+# itself does not say), k EUR/MW/a, one row per month. Read as untrusted data: numbers only.
+ISEA_CSV, ISEA_CONFIG = Path("reports/comparisons/isea_da.csv"), (2, 2)
+if ISEA_CSV.is_file():
+    import csv
+    with ISEA_CSV.open(encoding="utf-8", newline="") as f:
+        isea = {}
+        for row in csv.DictReader(f):
+            try:
+                isea[date.fromisoformat(row["Date"]).replace(day=1)] = float(row["DA"]) * 1000
+            except (KeyError, ValueError):
+                continue
+    ours = res[ISEA_CONFIG]
+    L += ["", f"ISEA DA series vs ours ({ISEA_CONFIG[0]} h, {ISEA_CONFIG[1]} cycles/day per the owner's dashboard selection; "
+          "EUR/MW-yr; complete months only). 'x 0.9' applies the 90% wholesale haircut the owner's first note attributed to "
+          "RWTH, to confirm in their methodology.", "",
+          "| month | ISEA DA | ours | ours x 0.9 | ours / ISEA |", "|---|---|---|---|---|"]
+    for m in sorted(isea):
+        nxt = (m + timedelta(days=32)).replace(day=1)
+        n_days = (nxt - m).days
+        got = [v for d, v in ours.items() if m <= d < nxt]
+        if len(got) != n_days:
+            L.append(f"| {m:%Y-%m} | {isea[m]:,.0f} | not yet ({len(got)} of {n_days} days) | | |")
+            continue
+        a = sum(got) / n_days * 365
+        L.append(f"| {m:%Y-%m} | {isea[m]:,.0f} | {a:,.0f} | {a * 0.9:,.0f} | {a / isea[m]:.2f} |")
+
 L += ["", "## Tier 2c: Chalmers (Mirzaei Alavijeh et al., Applied Energy 2025), SE3 2022, day-ahead only", "",
       "Their battery (owner-supplied, Tables 2-3): 1 MW / 1 MWh; 93% charge and 93% discharge (86.49% round trip); SoC 10-90%; "
       "successive daily MILP. Published DA-only profit before degradation: 40,400 EUR (2022, full year). Ours: `split` "
