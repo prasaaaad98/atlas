@@ -19,7 +19,7 @@ products:
   DAM:
     canonical_market: ENTSOE_DAM
     intervals:
-      - {effective_from: 2022-04-01, minutes: 60}   # start of the history we cover
+      - {effective_from: 2022-01-01, minutes: 60}   # start of the history we cover (from 2022-04-01, extended 2026-11-27 for Q1 2022: Chalmers SE3 2022 benchmark; SDAC was hourly throughout 2022)
       - {effective_from: 2025-10-01, minutes: 15, source: "SDAC press release, 1 Oct 2025 (owner)"}
     # Owner decision 2026-11-26: no floor or cap. Prices (negative included) are taken
     # as ENTSO-E sends them; the range is recorded on every partition and B6

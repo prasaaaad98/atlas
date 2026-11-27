@@ -232,3 +232,15 @@ def test_us_ba_registry_loads_with_a_local_zone_per_ba():
         assert ba["tz_status"] in ("assumed", "sourced", "verified") and ba["price_source"] == "none", code
     lim = load_limit("eia", REPO / "config" / "limits")
     assert (lim.rpm, lim.max_concurrency) == (60, 1)
+
+
+def test_entsoe_history_covers_2022_from_january():
+    """2026-11-27: the ENTSO-E registry starts at 2022-01-01 (was 2022-04-01), so Q1 2022 can be
+    backfilled (Chalmers SE3 2022 benchmark). Hourly throughout 2022; the spring DST day has 23 hours."""
+    from atlas_pipelines.core.markets import load_registry
+    from conftest import REPO
+    m = load_registry(REPO / "config" / "markets")["entsoe"]
+    assert len(m.intervals("DAM", date(2022, 1, 1))) == 24
+    assert len(m.intervals("DAM", date(2022, 3, 27))) == 23
+    with pytest.raises(RegistryError, match="no interval rule"):
+        m.intervals("DAM", date(2021, 12, 31))
