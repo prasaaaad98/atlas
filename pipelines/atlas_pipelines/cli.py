@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = sub.add_parser("reconcile", help="B6: monthly silver aggregates vs the owner's official references")
     rc.add_argument("market")
     rc.add_argument("--month", required=True, help="YYYY-MM")
+    rc.add_argument("--from-atlas", action="store_true", help="use Atlas's current pointers (ATLAS_URL), not the local runner's")
     dq = sub.add_parser("dq-report", help="B6: daily data-quality report from run manifests")
     dq.add_argument("--date", required=True, help="UTC day YYYY-MM-DD (runs finished that day)")
     f = sub.add_parser("fetch-fixture")
@@ -145,7 +146,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "reconcile":
-        return reconcile_command(args.market, args.month, lake)
+        pointers = None
+        if args.from_atlas:
+            import os
+
+            from atlas_pipelines.worker import AtlasClient, AtlasError, urllib_send
+            try:
+                pointers = atlas_pointers(AtlasClient(urllib_send(os.environ.get("ATLAS_URL", "http://127.0.0.1:8080"))))
+            except AtlasError as e:
+                print(f"atlas: {e}")
+                return 1
+        return reconcile_command(args.market, args.month, lake, pointers)
 
     if args.cmd == "fetch-fixture":
         if args.source == "entsoe":
@@ -250,11 +261,10 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def reconcile_command(market_id: str, month: str, lake: str) -> int:
-    """Every reference for `month` in config/reconciliation/<market>.yaml vs current local silver."""
+def reconcile_command(market_id: str, month: str, lake: str, pointers: list[dict] | None = None) -> int:
+    """Every reference for `month` in config/reconciliation/<market>.yaml vs current silver:
+    the local runner's pointers, or Atlas's when `pointers` is given (reconcile --from-atlas)."""
     from pathlib import Path
-
-    import polars as pl
 
     from atlas_pipelines.core.manifest import read_pointer
     from atlas_pipelines.validation import reconcile as rec
@@ -267,12 +277,16 @@ def reconcile_command(market_id: str, month: str, lake: str) -> int:
     lines, code = [f"# Reconciliation {market_id} {month}", ""], 0
     for ref in refs:
         ref = {**ref, "month": month}
-        frames = {}
-        for d in rec.month_days(month):
-            ptr = read_pointer(lake, ref["asset"], d.isoformat())
-            if ptr:
-                frames[d] = pl.read_parquet(Path(lake) / ptr["uri"])
-        c = rec.reconcile(ref, frames)
+        if pointers is None:
+            def pointer_for(asset, day):
+                return read_pointer(lake, asset, day)
+        else:
+            index = {(p["asset_key"], p["partition_key"]): p for p in pointers}
+
+            def pointer_for(asset, day):
+                return index.get((asset, day))
+        frames, bad = rec.load_month(lake, ref["asset"], month, pointer_for)
+        c = rec.reconcile(ref, frames, bad)
         code |= 0 if c.passed else 1
         line = f"- {'PASS' if c.passed else 'FAIL'} {c.check_name}: {json.dumps(c.metrics, default=str)}"
         lines.append(line)

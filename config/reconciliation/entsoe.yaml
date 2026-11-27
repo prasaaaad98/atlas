@@ -1,0 +1,30 @@
+# ENTSO-E reconciliation references (B6 Layer 4). OWNER-ENTERED ONLY: code never writes a figure here.
+#
+# Month: 2026-10 (ingest Oct 1-23 first, through Atlas: FROM=2026-10-01 TO=2026-10-23 make b7-backfill;
+# Oct 24-31 are already in Atlas). Run: python -m atlas_pipelines --lake-root lake reconcile entsoe
+# --month 2026-10 --from-atlas
+#
+# Metric: time_weighted_mean of silver `price` over every interval of the local month (the 25-hour
+# fall-back day 2026-10-25 included; intervals weigh by length). Check that the publication's
+# figure is the same kind of average (arithmetic over all hours/quarter-hours of the month, not
+# volume-weighted) before entering it, and say so in `table`.
+#
+# Candidate independent publications and their terms, as read (verify before use):
+#   ES    OMIE monthly day-ahead average, Spain. https://www.omie.es/es/aviso-legal (read 2026-11-27):
+#         public information "puede ser utilizada libremente, siempre que se respete íntegramente su
+#         contenido original"; "se debe citar la fuente". No IP or redistribution clause on the page.
+#   DE_LU SMARD (Bundesnetzagentur) day-ahead price DE/LU. Licence stated as CC BY 4.0; the imprint
+#         says CC BY-ND - conflicting, confirm which applies before use.
+#   SE3   Svenska kraftnät data, stated as CC BY 4.0, includes day-ahead prices (confirm the page).
+#
+# Entry format (one per zone; uncomment and fill from the publication):
+#  - asset: silver.power_prices__entsoe_es
+#    column: price
+#    metric: time_weighted_mean
+#    month: 2026-10
+#    value: <figure as published>
+#    unit: EUR/MWh
+#    tolerance_pct: <your choice, with a reason, e.g. rounding of a 2-decimal figure>
+#    source: {title: "...", url: "...", retrieved_on: YYYY-MM-DD, table: "..."}
+version: 1
+references: []

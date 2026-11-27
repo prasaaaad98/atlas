@@ -108,3 +108,28 @@ def test_daily_report_counts_real_runs(lake, monkeypatch):
     md = report.markdown(s)
     assert "units_match" in md and "eia_henry_hub_monthly" in md
     assert report.collect(lake, "1999-01-01")["runs"] == 0
+
+
+def test_atlas_pointers_are_used_and_a_file_not_matching_its_hash_is_never_compared(tmp_path):
+    """reconcile --from-atlas path: every day's file is hash-checked against its pointer first.
+    Failure case: one day's file changed after its pointer was written."""
+    from atlas_pipelines.core.hashing import sha256_file
+    lake, asset, pointers = str(tmp_path), "silver.demand__us_ba_ciso", []
+    d = actual()
+    for day in rec.month_days("2026-11"):
+        uri = f"silver/demand__us_ba_ciso/date={day}/attempt=a/part-0.parquet"
+        f = tmp_path / uri
+        f.parent.mkdir(parents=True)
+        d.write_parquet(f)
+        pointers.append({"asset_key": asset, "partition_key": day.isoformat(), "uri": uri, "content_hash": sha256_file(f)})
+    index = {(p["asset_key"], p["partition_key"]): p for p in pointers}
+    frames, bad = rec.load_month(lake, asset, "2026-11", lambda a, day: index.get((a, day)))
+    assert len(frames) == 30 and bad == []
+    ours = rec.metric_value(pl.concat(list(frames.values())).filter(pl.col("kind") == "actual"), "demand_mw", "energy_sum_mwh")
+    assert rec.reconcile(ref(ours), frames).passed
+
+    d.with_columns(pl.col("demand_mw") * 2).write_parquet(tmp_path / pointers[9]["uri"])  # 2026-11-10 changed
+    frames, bad = rec.load_month(lake, asset, "2026-11", lambda a, day: index.get((a, day)))
+    c = rec.reconcile(ref(ours), frames, bad)
+    assert bad == ["2026-11-10"] and not c.passed and c.metrics["month_complete"] is False
+    assert c.metrics["hash_mismatch_days"] == ["2026-11-10"] and "ours" not in c.metrics

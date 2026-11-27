@@ -6,7 +6,9 @@ publishes can (PHASE_AB_PLAN.md §3.6 Layer 4). WARN, reported; a mismatch becom
 investigation note in docs/data/reconciliation/.
 References are entered BY THE OWNER in config/reconciliation/<market>.yaml, each with its
 source (title, URL, retrieved_on, table): no figure is ever written by code or invented.
-Who calls it: `python -m atlas_pipelines reconcile <market> --month YYYY-MM` (local pointers).
+Who calls it: `python -m atlas_pipelines reconcile <market> --month YYYY-MM [--from-atlas]`.
+Invariant: only files whose bytes match their current pointer's hash are compared; a day
+with a mismatching file counts as missing, so the month is reported, never compared.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ import polars as pl
 import yaml
 
 from atlas_pipelines.core import config
+from atlas_pipelines.core.hashing import sha256_file
+from atlas_pipelines.core.lake import absolute_path
 from atlas_pipelines.core.task import CheckResult
 
 METRICS = ("time_weighted_mean", "energy_sum_mwh")
@@ -57,12 +61,30 @@ def metric_value(frame: pl.DataFrame, column: str, metric: str) -> float:
     return float((df[column] * minutes / 60).sum())
 
 
-def reconcile(ref: dict, frames: dict[date, pl.DataFrame]) -> CheckResult:
+def load_month(lake: str, asset: str, month: str, pointer_for) -> tuple[dict[date, pl.DataFrame], list[str]]:
+    """The month's current partitions of `asset`. pointer_for(asset, day_iso) -> pointer dict or None
+    (local JSON pointers or Atlas's). Returns (frames by day, days whose file hash ≠ pointer hash)."""
+    frames, bad = {}, []
+    for d in month_days(month):
+        ptr = pointer_for(asset, d.isoformat())
+        if not ptr:
+            continue
+        path = absolute_path(lake, ptr["uri"])
+        if not path.is_file() or sha256_file(path) != ptr.get("content_hash"):
+            bad.append(d.isoformat())
+            continue
+        frames[d] = pl.read_parquet(path)
+    return frames, bad
+
+
+def reconcile(ref: dict, frames: dict[date, pl.DataFrame], hash_mismatch: list[str] | None = None) -> CheckResult:
     """One reference vs the month's current silver partitions. An incomplete month is reported, not compared."""
     days = month_days(ref["month"])
     missing = [str(d) for d in days if d not in frames]
     name = f"reconcile_{ref['metric']}_{ref['asset']}_{ref['month']}"
     base = {"reference": ref["value"], "unit": ref["unit"], "source": ref["source"], "tolerance_pct": ref["tolerance_pct"]}
+    if hash_mismatch:
+        base["hash_mismatch_days"] = hash_mismatch
     if missing:
         return CheckResult(name, "warn", False, {**base, "month_complete": False, "missing_days": missing[:31]})
     frame = pl.concat([frames[d] for d in days], how="vertical_relaxed")
