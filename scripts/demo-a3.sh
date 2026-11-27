@@ -6,7 +6,7 @@
 # resumed_from = the checkpoint, and the killed attempt's late report refused.
 # The paused-worker (SIGSTOP) case is TestPausedWorkerCannotOverwriteNewAttempt;
 # Windows has no SIGSTOP for native processes.
-# Needs: make up && make migrate. No external network. Who calls it: make demo-a3.
+# Needs: make up. No external network. Who calls it: make demo-a3.
 set -euo pipefail
 
 PY=${PY:-pipelines/.venv/Scripts/python.exe}
@@ -14,12 +14,11 @@ PY=${PY:-pipelines/.venv/Scripts/python.exe}
 PORT=${PORT:-18080}
 export ATLAS_URL="http://127.0.0.1:$PORT" ATLAS_ADDR="127.0.0.1:$PORT" ATLAS_REAPER_INTERVAL=1s
 export PYTHONUNBUFFERED=1  # worker logs appear as they happen
-export DATABASE_URL=${DATABASE_URL:-postgres://atlas:atlas@localhost:5432/atlas?sslmode=disable}
+source "$(dirname "$0")/lib/demo-db.sh" a3   # its own database, never the real one
 export ATLAS_DEMO_CHUNK_SECONDS=1
 LAKE=bin/demo-a3   # repo-relative (bin/ is gitignored)
 rm -rf "$LAKE" && mkdir -p "$LAKE"
 ATLAS="$PY -m atlas_pipelines --lake-root $LAKE"
-PSQL="docker compose -f deploy/compose/docker-compose.yml exec -T postgres psql -U atlas -d atlas"
 DAY="$((2100 + RANDOM % 800))-01-01"
 
 go build -o "$LAKE/atlas$(go env GOEXE)" ./cmd/atlas

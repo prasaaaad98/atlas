@@ -5,7 +5,7 @@
 # Python workers (a diamond DAG, a flaky task with retries, an asset build),
 # prints the atlas_* metrics, and leaves the server up for 60 s so the pages
 # can be opened:  /metrics   /ui/runs/<id>   /ui/assets
-# Needs: make up && make migrate. No external network. Who calls it: make demo-a9.
+# Needs: make up. No external network. Who calls it: make demo-a9.
 set -euo pipefail
 
 PY=${PY:-pipelines/.venv/Scripts/python.exe}
@@ -13,7 +13,7 @@ PY=${PY:-pipelines/.venv/Scripts/python.exe}
 PORT=${PORT:-18080}
 export ATLAS_URL="http://127.0.0.1:$PORT" ATLAS_ADDR="127.0.0.1:$PORT" ATLAS_DEADLINE_INTERVAL=1s ATLAS_FRESHNESS_INTERVAL=2s
 export PYTHONUNBUFFERED=1
-export DATABASE_URL=${DATABASE_URL:-postgres://atlas:atlas@localhost:5432/atlas?sslmode=disable}
+source "$(dirname "$0")/lib/demo-db.sh" a9   # its own database, never the real one
 LAKE=bin/demo-a9   # repo-relative (bin/ is gitignored)
 rm -rf "$LAKE" && mkdir -p "$LAKE"
 ATLAS="$PY -m atlas_pipelines --lake-root $LAKE"

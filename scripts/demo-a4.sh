@@ -4,7 +4,7 @@
 # Shows: engine_flaky fails twice (server_error) and succeeds on attempt 3,
 # with randomised gaps bounded by the policy (cap 2 s, then 4 s); engine_fatal
 # fails with `auth` and is never retried although the worker calls it retryable.
-# Needs: make up && make migrate. No external network. Who calls it: make demo-a4.
+# Needs: make up. No external network. Who calls it: make demo-a4.
 set -euo pipefail
 
 PY=${PY:-pipelines/.venv/Scripts/python.exe}
@@ -12,11 +12,10 @@ PY=${PY:-pipelines/.venv/Scripts/python.exe}
 PORT=${PORT:-18080}
 export ATLAS_URL="http://127.0.0.1:$PORT" ATLAS_ADDR="127.0.0.1:$PORT"
 export PYTHONUNBUFFERED=1  # worker logs appear as they happen
-export DATABASE_URL=${DATABASE_URL:-postgres://atlas:atlas@localhost:5432/atlas?sslmode=disable}
+source "$(dirname "$0")/lib/demo-db.sh" a4   # its own database, never the real one
 LAKE=bin/demo-a4   # repo-relative (bin/ is gitignored)
 rm -rf "$LAKE" && mkdir -p "$LAKE"
 ATLAS="$PY -m atlas_pipelines --lake-root $LAKE"
-PSQL="docker compose -f deploy/compose/docker-compose.yml exec -T postgres psql -U atlas -d atlas"
 DAY="$((2100 + RANDOM % 800))-01-01"
 
 go build -o "$LAKE/atlas$(go env GOEXE)" ./cmd/atlas

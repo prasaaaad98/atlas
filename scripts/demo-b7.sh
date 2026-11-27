@@ -26,18 +26,10 @@ export ATLAS_REAPER_INTERVAL=1s ATLAS_SCHEDULER_INTERVAL=1s ATLAS_DEADLINE_INTER
 export ATLAS_ENTSOE_BASE_URL="http://127.0.0.1:$FAKE/api"
 export ENTSOE_TOKEN="demo-not-a-real-token"   # the fake only checks that one is sent
 export PYTHONUNBUFFERED=1
-# Its own database, recreated each run: the demo's pointers name files in ITS lake (bin/demo-b7),
-# so they must never sit in the real database next to the real lake's pointers (found 2026-11-27:
-# 45 demo pointers broke `catalog --from-atlas` for the real lake).
-DEMO_DB=atlas_demo_b7
-ADMIN="docker compose -f deploy/compose/docker-compose.yml exec -T postgres psql -U atlas -d atlas -q"
-$ADMIN -c "DROP DATABASE IF EXISTS $DEMO_DB" -c "CREATE DATABASE $DEMO_DB"
-make -s migrate MIGRATE_DB=$DEMO_DB > /dev/null
-export DATABASE_URL="postgres://atlas:atlas@localhost:5432/$DEMO_DB?sslmode=disable"
+source "$(dirname "$0")/lib/demo-db.sh" b7   # its own database (atlas_demo_b7), never the real one
 LAKE=bin/demo-b7   # repo-relative (bin/ is gitignored)
 rm -rf "$LAKE" && mkdir -p "$LAKE"
 ATLAS="$PY -m atlas_pipelines --lake-root $LAKE"
-PSQL="docker compose -f deploy/compose/docker-compose.yml exec -T postgres psql -U atlas -d $DEMO_DB"
 P=prices_entsoe_daily
 
 "$PY" scripts/fake_entsoe.py $FAKE 2> "$LAKE/fake.log" &

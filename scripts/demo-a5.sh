@@ -6,7 +6,7 @@
 #  2. engine_chunked started, then canceled: the worker stops at its next
 #     heartbeat, its report is refused, the run is CANCELED.
 #  3. engine_limited on key demo_one (concurrency 1), 3 workers: attempts never overlap.
-# Needs: make up && make migrate. No external network. Who calls it: make demo-a5.
+# Needs: make up. No external network. Who calls it: make demo-a5.
 set -euo pipefail
 
 PY=${PY:-pipelines/.venv/Scripts/python.exe}
@@ -14,12 +14,11 @@ PY=${PY:-pipelines/.venv/Scripts/python.exe}
 PORT=${PORT:-18080}
 export ATLAS_URL="http://127.0.0.1:$PORT" ATLAS_ADDR="127.0.0.1:$PORT" ATLAS_REAPER_INTERVAL=1s
 export PYTHONUNBUFFERED=1  # worker logs appear as they happen
-export DATABASE_URL=${DATABASE_URL:-postgres://atlas:atlas@localhost:5432/atlas?sslmode=disable}
+source "$(dirname "$0")/lib/demo-db.sh" a5   # its own database, never the real one
 export ATLAS_DEMO_CHUNK_SECONDS=1
 LAKE=bin/demo-a5   # repo-relative (bin/ is gitignored)
 rm -rf "$LAKE" && mkdir -p "$LAKE"
 ATLAS="$PY -m atlas_pipelines --lake-root $LAKE"
-PSQL="docker compose -f deploy/compose/docker-compose.yml exec -T postgres psql -U atlas -d atlas"
 Y=$((2100 + RANDOM % 800))
 
 go build -o "$LAKE/atlas$(go env GOEXE)" ./cmd/atlas

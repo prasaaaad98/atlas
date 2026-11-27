@@ -10,7 +10,7 @@
 #     minute's deadline has already passed when the demo starts, so D+1 is
 #     late within a second (one asset.late event, not one per pass);
 #     building D+1 makes it fresh.
-# Needs: make up && make migrate. No external network. Who calls it: make demo-a8.
+# Needs: make up. No external network. Who calls it: make demo-a8.
 set -euo pipefail
 
 PY=${PY:-pipelines/.venv/Scripts/python.exe}
@@ -18,11 +18,10 @@ PY=${PY:-pipelines/.venv/Scripts/python.exe}
 PORT=${PORT:-18080}
 export ATLAS_URL="http://127.0.0.1:$PORT" ATLAS_ADDR="127.0.0.1:$PORT" ATLAS_FRESHNESS_INTERVAL=1s
 export PYTHONUNBUFFERED=1
-export DATABASE_URL=${DATABASE_URL:-postgres://atlas:atlas@localhost:5432/atlas?sslmode=disable}
+source "$(dirname "$0")/lib/demo-db.sh" a8   # its own database, never the real one
 LAKE=bin/demo-a8   # repo-relative (bin/ is gitignored)
 rm -rf "$LAKE" && mkdir -p "$LAKE"
 ATLAS="$PY -m atlas_pipelines --lake-root $LAKE"
-PSQL="docker compose -f deploy/compose/docker-compose.yml exec -T postgres psql -U atlas -d atlas"
 BIN="$LAKE/atlas$(go env GOEXE)"
 go build -o "$BIN" ./cmd/atlas
 "$BIN" > "$LAKE/atlas.log" 2>&1 &

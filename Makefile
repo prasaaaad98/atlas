@@ -95,10 +95,16 @@ demo-a9:       ## metrics, run timeline and freshness pages with long-polling wo
 	bash scripts/demo-a9.sh
 
 LOAD_URL ?= http://127.0.0.1:8080
-load-throughput: ## measure: 20 workers x 1,000 tasks against $(LOAD_URL) (start it with make run)
+# :8080 is the real control plane while `make b7-schedule` runs (the 14-day record); load runs
+# would add thousands of runs to it. Point LOAD_URL at a control plane on a scratch database,
+# or pass LOAD_ALLOW_REAL=1 to load the real one on purpose.
+load-guard:
+	@case "$(LOAD_URL)" in *:8080*) [ "$(LOAD_ALLOW_REAL)" = 1 ] || { echo "LOAD_URL=$(LOAD_URL) is the real control plane; use a scratch one or LOAD_ALLOW_REAL=1"; exit 1; } ;; esac
+
+load-throughput: load-guard ## measure: 20 workers x 1,000 tasks against $(LOAD_URL) (start it with make run)
 	go run ./cmd/atlas-load -url $(LOAD_URL) -scenario throughput -runs 100 -tasks 10 -workers 20
 
-load-dispatch: ## measure: submit-to-claim latency, polling 1 s vs long-poll NOTIFY, against $(LOAD_URL)
+load-dispatch: load-guard ## measure: submit-to-claim latency, polling 1 s vs long-poll NOTIFY, against $(LOAD_URL)
 	go run ./cmd/atlas-load -url $(LOAD_URL) -scenario dispatch -mode poll -poll 1s -n 200 -workers 4
 	go run ./cmd/atlas-load -url $(LOAD_URL) -scenario dispatch -mode notify -n 200 -workers 4
 
