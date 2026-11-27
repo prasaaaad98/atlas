@@ -24,11 +24,24 @@ products:
     # Owner decision 2026-11-26: no floor or cap. Prices (negative included) are taken
     # as ENTSO-E sends them; the range is recorded on every partition and B6
     # price_outliers flags unusual values against each zone's own history.
-    price_limits: none
-    price_limits_meta: {decided_by: owner, date: 2026-11-26, reason: "take data as it is sent; negative EUR prices are real"}
+    # SDAC Harmonised Maximum and Minimum Clearing Prices (HMMCP), by local delivery date, as
+    # sourced by the owner 2026-11-27 (official documents listed in docs/data/sources/entsoe.md).
+    # Prices are stored exactly as sent; the check blocks a price outside its own day's limits,
+    # which SDAC can't clear, so it means a parsing or series error. Negative prices down to the
+    # floor are real and taken as sent (owner, 2026-11-26). The 2022-09 proposal of +5,000 was
+    # cancelled (SDAC communication 2022-09-13) and is deliberately absent. 2022-01-01 is our
+    # coverage start, not the regulatory start (limits in force since the 2017 decision).
+    price_limits:
+      - {effective_from: 2022-01-01, floor: -500, cap: 3000, source: "ACER Decision 04/2017, Annex I, Art. 3"}
+      - {effective_from: 2022-05-11, floor: -500, cap: 4000, source: "SDAC communication 2022-04-11 (from trading date 2022-05-10)"}
+      - {effective_from: 2026-05-29, floor: -600, cap: 4000, source: "SDAC communication 2026-05-07 (from trading date 2026-05-28)"}
+    price_limits_meta: {decided_by: owner, date: 2026-11-27, sources_verified_on: 2026-11-27,
+                        adjustment_rule: "ACER Decision 02/2026, Annex I, Art. 4 (automatic increments; new entries only from an SDAC communication)"}
     price_floor: null
     price_cap: null
-    gate_closure_local: null   # TODO(B1): from SDAC rules, with citation
+    # SDAC gate closure: 12:00 CET/CEST on D-1 (PHASE_C_PLAN.md sec. 0.1; owner-confirmed 2026-11-27).
+    # Realistic-mode forecasts use as_of = this time on D-1.
+    gate_closure_local: "12:00"
     publication_local: null    # TODO(B1): from measured publication times
 
 # ---------------------------------------------------------------------------

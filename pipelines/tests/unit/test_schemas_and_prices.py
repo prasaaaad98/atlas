@@ -141,3 +141,60 @@ def test_no_limits_policy_is_validated(tmp_path, limits):
     from atlas_pipelines.core.markets import RegistryError
     with pytest.raises(RegistryError):
         market(tmp_path, limits)
+
+
+# --- Dated harmonised limits (SDAC HMMCP, owner-sourced 2026-11-27) --------------------------------
+
+DATED = """    price_limits:
+      - {effective_from: 2022-01-01, floor: -500, cap: 3000, source: "ACER Decision 04/2017, Annex I, Art. 3"}
+      - {effective_from: 2022-05-11, floor: -500, cap: 4000, source: "SDAC communication 2022-04-11"}
+      - {effective_from: 2026-05-29, floor: -600, cap: 4000, source: "SDAC communication 2026-05-07"}
+    price_limits_meta: {decided_by: owner, date: 2026-11-27}"""
+
+
+def test_dated_limits_apply_by_delivery_day(tmp_path):
+    p = market(tmp_path, DATED).product("DAM")
+    assert p.limits_for(date(2022, 5, 10)) == (-500, 3000, "ACER Decision 04/2017, Annex I, Art. 3")
+    assert p.limits_for(date(2022, 5, 11))[:2] == (-500, 4000)
+    assert p.limits_for(date(2026, 5, 28))[:2] == (-500, 4000)
+    assert p.limits_for(date(2026, 5, 29))[:2] == (-600, 4000)
+    assert p.limits_for(date(2021, 12, 31)) is None  # before the first rule: unset, never guessed
+
+
+@pytest.mark.parametrize("limits", [
+    DATED.replace("2022-05-11", "2022-01-01"),                       # dates not strictly increasing
+    DATED.replace(', source: "SDAC communication 2022-04-11"', ""),  # a limit without its source
+    DATED.replace("floor: -600, cap: 4000", "floor: 4000, cap: -600"),
+    DATED.replace("    price_limits_meta: {decided_by: owner, date: 2026-11-27}", ""),
+    DATED + "\n    price_cap: 100\n    price_cap_meta: {status: sourced, source: doc}",  # two answers
+])
+def test_dated_limits_are_validated(tmp_path, limits):
+    from atlas_pipelines.core.markets import RegistryError
+    with pytest.raises(RegistryError):
+        market(tmp_path, limits)
+
+
+def real_day(stem):
+    """A real ENTSO-E day-ahead document → silver (local-only fixture; skip without it)."""
+    from conftest import FIXTURES, REPO
+    from atlas_pipelines.core.markets import load_registry
+    from atlas_pipelines.sources.entsoe import day_ahead as da
+    path = FIXTURES / "entsoe" / f"{stem}.xml"
+    if not path.exists():
+        pytest.skip("ENTSO-E fixtures are local-only")
+    m = load_registry(REPO / "config" / "markets")["entsoe"]
+    zone, day = stem.split("_20")[0], date.fromisoformat("20" + stem.split("_20")[1][:8])
+    s, _ = da.select_series(da.parse_document(path.read_bytes()), da.series_rule(m, zone))
+    return da.build_silver(s, m, zone, day, "fixture"), m
+
+
+@pytest.mark.parametrize("stem,floor", [("ES_2025-10-26_fall_dst", -500), ("ES_2026-11-18_normal", -600)])
+def test_real_days_pass_their_own_dates_limits_and_one_changed_price_is_judged_by_its_date(stem, floor):
+    """The registry's ENTSO-E limits on real days; then one price set to -550 (the one change):
+    outside the -500 floor of 2025-10-26 (blocks), inside the -600 floor of 2026-11-18 (passes)."""
+    df, m = real_day(stem)
+    c = by_name(price_checks(df, m, "DAM"))["price_within_limits"]
+    assert (c.severity, c.passed) == ("blocking", True) and c.metrics["floor"] == floor and c.metrics["cap"] == 4000
+    changed = df.with_columns(pl.when(pl.int_range(pl.len()) == 10).then(-550.0).otherwise(pl.col("price")).alias("price"))
+    c = by_name(price_checks(changed, m, "DAM"))["price_within_limits"]
+    assert c.passed is (floor == -600) and c.metrics["below_floor"] == (0 if floor == -600 else 1)

@@ -53,6 +53,14 @@ class IntervalRule:
 
 
 @dataclass(frozen=True)
+class LimitRule:
+    effective_from: date  # first local delivery date these limits apply to
+    floor: float
+    cap: float
+    source: str
+
+
+@dataclass(frozen=True)
 class Product:
     code: str  # e.g. "DAM"
     canonical_market: str  # value of silver `market` column, e.g. "IEX_DAM"
@@ -67,6 +75,17 @@ class Product:
     limits_policy_meta: dict | None
     gate_closure_local: str | None  # "HH:MM" local, set from source docs
     publication_local: str | None  # "HH:MM" local, set from measurements
+    # Dated limits (e.g. SDAC harmonised max/min clearing prices), each with its source; empty
+    # when the product uses one fixed floor/cap or the "none" policy.
+    limit_rules: tuple[LimitRule, ...] = ()
+
+    def limits_for(self, local_date: date) -> tuple[float, float, str] | None:
+        """(floor, cap, source) valid on a local delivery date; None before the first rule (unset)."""
+        rule = None
+        for r in self.limit_rules:
+            if r.effective_from <= local_date:
+                rule = r
+        return None if rule is None else (rule.floor, rule.cap, rule.source)
 
     def interval_minutes_on(self, local_date: date) -> int:
         rule = None
@@ -223,6 +242,7 @@ def _load_product(code: str, raw: dict, where: str) -> Product:
         limits_policy_meta=policy_meta,
         gate_closure_local=raw.get("gate_closure_local"),
         publication_local=raw.get("publication_local"),
+        limit_rules=_limit_rules(raw, where),
     )
 
 
@@ -249,7 +269,7 @@ def _limits_policy(raw: dict, where: str) -> tuple[str | None, dict | None]:
     """`price_limits: none` is an owner decision, not a market number: it must say who and when,
     and it can't coexist with a floor or cap (that would leave two answers to "is this price ok")."""
     policy = raw.get("price_limits")
-    if policy is None:
+    if policy is None or isinstance(policy, list):  # a list = dated limits (_limit_rules)
         return None, None
     if policy != "none":
         raise RegistryError(f"{where}: price_limits must be 'none' or absent, got {policy!r}")
@@ -259,6 +279,31 @@ def _limits_policy(raw: dict, where: str) -> tuple[str | None, dict | None]:
     if raw.get("price_floor") is not None or raw.get("price_cap") is not None:
         raise RegistryError(f"{where}: price_limits: none contradicts a set price_floor/price_cap")
     return policy, {k: str(v) for k, v in meta.items()}  # dates as text: metrics go into JSON manifests
+
+
+def _limit_rules(raw: dict, where: str) -> tuple[LimitRule, ...]:
+    """`price_limits:` as a list of {effective_from, floor, cap, source}: limits that change by
+    delivery date (SDAC HMMCP). Every rule cites its source; who recorded them and when goes in
+    price_limits_meta. A fixed floor/cap alongside would give two answers, so it is rejected."""
+    rules_raw = raw.get("price_limits")
+    if not isinstance(rules_raw, list):
+        return ()
+    meta = raw.get("price_limits_meta")
+    if not isinstance(meta, dict) or not meta.get("decided_by") or not meta.get("date"):
+        raise RegistryError(f"{where}: dated price_limits need price_limits_meta with decided_by and date")
+    if raw.get("price_floor") is not None or raw.get("price_cap") is not None:
+        raise RegistryError(f"{where}: dated price_limits contradict a set price_floor/price_cap")
+    rules = []
+    for r in rules_raw:
+        eff, lo, hi, src = r.get("effective_from"), r.get("floor"), r.get("cap"), r.get("source")
+        if not isinstance(eff, date) or not isinstance(lo, (int, float)) or not isinstance(hi, (int, float)) or not src:
+            raise RegistryError(f"{where}: each price_limits rule needs effective_from (date), floor, cap and source")
+        if lo >= hi:
+            raise RegistryError(f"{where}: price_limits rule {eff}: floor must be below cap")
+        rules.append(LimitRule(eff, float(lo), float(hi), str(src)))
+    if not rules or any(a.effective_from >= b.effective_from for a, b in zip(rules, rules[1:])):
+        raise RegistryError(f"{where}: price_limits rules must have strictly increasing effective_from")
+    return tuple(rules)
 
 
 def _require(raw: dict, key: str, where: str):
