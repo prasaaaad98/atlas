@@ -126,10 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     sm_.add_argument("--out", default=None, help="output folder (default reports/studies/<spec>_<zone>_<from>_<to>)")
     sm_.add_argument("--public", action="store_true", help="mark the summary public: refused unless the zone passes the publishing gate")
     fb = sub.add_parser("forecast", help="Phase D: walk-forward backtest (decide on the forecast, settle at actual prices)")
-    fb.add_argument("action", choices=["backtest"])
+    fb.add_argument("action", choices=["backtest", "rolling"])
     fb.add_argument("--zone", required=True)
-    fb.add_argument("--from", dest="date_from", required=True, help="first test day")
-    fb.add_argument("--to", dest="date_to", required=True, help="last test day")
+    fb.add_argument("--from", dest="date_from", default=None, help="first test day (backtest)")
+    fb.add_argument("--to", dest="date_to", default=None, help="last test day (backtest)")
+    fb.add_argument("--backtest", default=None, help="rolling: a backtest output folder (uses its forecasts.parquet)")
     fb.add_argument("--folds", type=int, default=1)
     fb.add_argument("--models", default="naive", help="comma list; 'naive' = naive_persistence,naive_weekday_lag7")
     fb.add_argument("--train-days", type=int, default=365)
@@ -937,6 +938,11 @@ def forecast_command(args, lake: str, registry) -> int:
     if args.zone not in market.zones:
         print(f"unknown zone {args.zone!r}; {market.zones}")
         return 2
+    if args.action == "rolling":
+        return rolling_command(args, lake, market)
+    if not (args.date_from and args.date_to):
+        print("backtest needs --from and --to")
+        return 2
     from atlas_pipelines.forecast.models.lear import LEAR
     from atlas_pipelines.forecast.models.lgbm_q import LGBMQuantile
 
@@ -1004,3 +1010,84 @@ def forecast_command(args, lake: str, registry) -> int:
     print("\n".join(lines))
     print(f"written: {out}")
     return 0 if not card.is_empty() else 1
+
+
+def rolling_command(args, lake: str, market) -> int:
+    """D7: re-run a backtest's model medians with rolling 48 h planning vs the daily 50% reset (internal)."""
+    from datetime import timedelta
+    from pathlib import Path
+
+    import polars as pl
+
+    from atlas_pipelines.defs.sim_entsoe import representative_specs
+    from atlas_pipelines.forecast.lakeio import LakeReader, atlas_index
+    from atlas_pipelines.forecast.rolling import next_day_from, run_rolling
+
+    if not args.backtest:
+        print("rolling needs --backtest <folder with forecasts.parquet and sim_daily.parquet>")
+        return 2
+    bt = Path(args.backtest)
+    fc = pl.read_parquet(bt / "forecasts.parquet").filter(pl.col("zone") == args.zone)
+    daily = pl.read_parquet(bt / "sim_daily.parquet")
+    reader = LakeReader(lake, market, args.zone, atlas_index() if args.from_atlas else None)
+
+    def actual(d):
+        got = reader.prices(d)
+        return got[0].sort("interval_start_utc") if got else None
+
+    days = sorted(fc["delivery_date"].unique().to_list())
+    specs = representative_specs()
+    rows = []
+    models = sorted(m for m in fc["model_id"].unique().to_list() if "+" not in m)
+    for spec in specs:
+        def actual_prices(d):
+            a = actual(d)
+            return None if a is None else a["price"].to_numpy()
+
+        perfect = run_rolling(days, actual, actual_prices, lambda d: actual_prices(d + timedelta(days=1)), spec)
+        perfect_daily = daily.filter((pl.col("foresight") == "perfect") & (pl.col("spec_id") == spec.spec_id)).unique(subset=["local_date"])
+        rows.append({"model_id": "perfect", "spec_id": spec.spec_id, "daily_reset": float(perfect_daily["revenue"].sum()),
+                     "rolling": float(perfect["revenue"].sum()), "days": perfect.filter(pl.col("status") == "ok").height})
+        for mid in models:
+            mf = fc.filter(pl.col("model_id") == mid)
+            by_day = {d: g.sort("interval_start_utc") for (d,), g in mf.partition_by("delivery_date", as_dict=True).items()}
+
+            def decide(d, by_day=by_day):
+                g = by_day.get(d)
+                return g["q50"].to_numpy() if g is not None else None
+
+            def decide_next(d, by_day=by_day):
+                g, a = by_day.get(d), actual(d + timedelta(days=1))
+                if g is None or a is None:
+                    return None
+                ts = g["interval_start_utc"].to_list()
+                minutes = int((ts[1] - ts[0]).total_seconds() // 60)    # the forecast's own resolution
+                frame = g.select("interval_start_utc", pl.col("q50").alias("price")).with_columns(
+                    pl.lit(minutes).cast(pl.Int16).alias("interval_minutes"))
+                return next_day_from(frame, a, market.tz)
+
+            roll = run_rolling(days, actual, decide, decide_next, spec)
+            dr = daily.filter((pl.col("foresight") == f"model:{mid}") & (pl.col("spec_id") == spec.spec_id)).unique(subset=["local_date"])
+            ok = roll.filter(pl.col("status") == "ok")
+            rows.append({"model_id": mid, "spec_id": spec.spec_id, "daily_reset": float(dr["revenue"].sum()),
+                         "rolling": float(ok["revenue"].sum()), "days": ok.height})
+    out = pl.DataFrame(rows).with_columns(((pl.col("rolling") / pl.col("daily_reset") - 1)).alias("rolling_uplift"))
+    perf = {r["spec_id"]: r for r in out.filter(pl.col("model_id") == "perfect").iter_rows(named=True)}
+    out = out.with_columns(
+        pl.struct("spec_id", "daily_reset").map_elements(lambda r: r["daily_reset"] / perf[r["spec_id"]]["daily_reset"], return_dtype=pl.Float64).alias("capture_daily"),
+        pl.struct("spec_id", "rolling").map_elements(lambda r: r["rolling"] / perf[r["spec_id"]]["daily_reset"], return_dtype=pl.Float64).alias("capture_rolling"))
+    dest = bt / "rolling"
+    dest.mkdir(exist_ok=True)
+    out.write_parquet(dest / "rolling.parquet")
+    lines = [f"# Rolling 48 h vs daily reset, {args.zone}, backtest {bt.name}", "",
+             "**Internal: not for distribution (ENTSO-E-derived).** Rolling: plan D and D+1 at as_of (D+1 = the D forecast "
+             "placed on D+1's clock times), execute D, carry SoC; terminal SoC 50% (owner Q4). Capture is relative to "
+             "perfect foresight WITH the daily reset, so rolling can exceed 100% for perfect foresight.", "",
+             "| model | spec | days | daily reset EUR | rolling EUR | rolling vs daily | capture daily | capture rolling |",
+             "|---|---|---|---|---|---|---|---|"]
+    for r in out.sort("spec_id", "model_id").iter_rows(named=True):
+        lines.append(f"| {r['model_id']} | {r['spec_id']} | {r['days']} | {r['daily_reset']:,.0f} | {r['rolling']:,.0f} | "
+                     f"{r['rolling_uplift']:+.1%} | {r['capture_daily']:.1%} | {r['capture_rolling']:.1%} |")
+    (dest / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+    return 0

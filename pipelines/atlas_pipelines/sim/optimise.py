@@ -52,8 +52,12 @@ def _dt_hours(interval_minutes: Sequence[int], n: int) -> np.ndarray:
 
 
 def build_model(prices: Sequence[float], interval_minutes: Sequence[int], spec: BatterySpec,
-                binary_mode: bool = False) -> solver.Problem:
-    """Columns: c_0..c_{T-1}, d_0..d_{T-1}, s_1..s_T, [u_0..u_{T-1} if binary_mode]."""
+                binary_mode: bool = False, *, soc_start_mwh: float | None = None, soc_end_mwh: float | None = None,
+                caps: Sequence[tuple[int, int, float]] | None = None) -> solver.Problem:
+    """Columns: c_0..c_{T-1}, d_0..d_{T-1}, s_1..s_T, [u_0..u_{T-1} if binary_mode].
+    Defaults are one local day with the spec's start/end SoC and one cycle cap. A multi-day horizon
+    (D7 rolling) passes soc_start_mwh (the SoC carried in), soc_end_mwh (the terminal rule) and one
+    (first_interval, end_interval, cap_mwh) per day, so each day keeps its own cycle cap."""
     p = np.asarray(prices, dtype=float)
     T = len(p)
     if T == 0 or not np.isfinite(p).all():
@@ -72,12 +76,13 @@ def build_model(prices: Sequence[float], interval_minutes: Sequence[int], spec: 
     upper[C:C + T] = rate
     upper[D:D + T] = rate
     lower[S:S + T], upper[S:S + T] = spec.soc_min_frac * E, spec.soc_max_frac * E
-    lower[S + T - 1] = upper[S + T - 1] = spec.soc_end_frac * E     # end-of-day SoC rule
+    end = spec.soc_end_frac * E if soc_end_mwh is None else soc_end_mwh
+    lower[S + T - 1] = upper[S + T - 1] = end                        # end-of-horizon SoC rule
     if binary_mode:
         upper[U:U + T] = 1.0
 
     rows, rl, ru = [], [], []
-    s0 = spec.soc_start_frac * E
+    s0 = spec.soc_start_frac * E if soc_start_mwh is None else soc_start_mwh
     for t in range(T):  # SoC balance: s_t − s_{t−1} − η_c·Δt·c_t + Δt·d_t/η_d = 0  (s_0 is a constant)
         cols, vals = [S + t, C + t, D + t], [1.0, -eta_c * dt[t], dt[t] / eta_d]
         rhs = 0.0
@@ -87,8 +92,9 @@ def build_model(prices: Sequence[float], interval_minutes: Sequence[int], spec: 
             cols.append(S + t - 1)
             vals.append(-1.0)
         rows.append((cols, vals)); rl.append(rhs); ru.append(rhs)
-    rows.append(([D + t for t in range(T)], list(dt)))  # cycle cap on energy discharged
-    rl.append(-np.inf); ru.append(spec.discharge_cap_mwh(float(dt.sum())))
+    for a, b, cap in (caps or [(0, T, spec.discharge_cap_mwh(float(dt.sum())))]):   # cycle cap(s), energy discharged
+        rows.append(([D + t for t in range(a, b)], list(dt[a:b])))
+        rl.append(-np.inf); ru.append(cap)
     if binary_mode:  # u_t = 1: may charge; u_t = 0: may discharge (never both)
         for t in range(T):
             rows.append(([C + t, U + t], [1.0, -rate])); rl.append(-np.inf); ru.append(0.0)
@@ -99,16 +105,17 @@ def build_model(prices: Sequence[float], interval_minutes: Sequence[int], spec: 
     return solver.Problem(cost, lower, upper, rows, np.asarray(rl), np.asarray(ru), integer)
 
 
-def solve_day(prices: Sequence[float], interval_minutes: Sequence[int], spec: BatterySpec) -> Schedule:
+def solve_day(prices: Sequence[float], interval_minutes: Sequence[int], spec: BatterySpec, **horizon) -> Schedule:
+    """One day by default; `horizon` (soc_start_mwh, soc_end_mwh, caps) plans several days (D7)."""
     T = len(prices)
     dt = _dt_hours(interval_minutes, T)
     used_milp = False
-    sol = solver.solve(build_model(prices, interval_minutes, spec))
+    sol = solver.solve(build_model(prices, interval_minutes, spec, **horizon))
     if sol.status == "optimal":
         c, d = sol.x[:T], sol.x[T:2 * T]
         if ((c > EPS) & (d > EPS)).any():  # the LP burns energy: re-solve with a mode per interval
             used_milp = True
-            sol = solver.solve(build_model(prices, interval_minutes, spec, binary_mode=True))
+            sol = solver.solve(build_model(prices, interval_minutes, spec, binary_mode=True, **horizon))
     if sol.status != "optimal":
         nan = np.full(T, np.nan)
         return Schedule(nan, nan, nan, dt, sol.status, used_milp, float("nan"), sol.solver_version)
