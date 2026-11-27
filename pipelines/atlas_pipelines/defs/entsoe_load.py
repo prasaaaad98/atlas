@@ -150,7 +150,7 @@ def make_load_task(market: Market, zone: str, *, opener=None, now: Callable[[], 
 
     return TaskDef(f"load_{slug}", ingest, asset_outputs=(f"bronze.entsoe_load_actual__{slug}",
                                                           f"bronze.entsoe_load_forecast_da__{slug}", f"silver.{ds}"),
-                   max_attempts=8, limit_key="entsoe",
+                   max_attempts=20, limit_key="entsoe",  # D1: a 09:30 D-1 run retries every 30 min until ~19:30 (wind/solar due by 18:00)
                    retry={"initial_interval_seconds": 300, "backoff_coefficient": 2, "max_interval_seconds": 3600})
 
 

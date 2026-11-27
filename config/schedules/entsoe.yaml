@@ -4,24 +4,28 @@
 # choices, not claims about when ENTSO-E publishes. Late intervals (a series published with
 # series_complete = false) are filled by the re-fetches: refetch_after_days d re-runs each
 # partition once, d days after it ended, as a new vintage; gold re-runs after each.
-# Point in time (§3.4a, owner 2026-11-27): load and generation run at 20:00 Brussels for
-# TOMORROW (offset +1). Before the day starts the task fetches the day-ahead forecast only: the
-# vintage gold may use. Actuals arrive with the re-fetches (+1 day = two evenings after the day,
-# +2, +7), which also add later forecast vintages (kept, never used for the forecast view).
+# Point in time (§3.4a, owner 2026-11-27; Phase D D0 decision 8, 2026-11-27): load and generation
+# run at 09:30 / 09:35 Brussels for TOMORROW (offset +1), BEFORE the 12:00 day-ahead gate closure,
+# so the first vintage of each forecast is recorded with its real first-seen time (fetched_at). A
+# forecast not yet published makes the task commit what it has and retry every 30 min (up to 20
+# attempts, ~19:30): the load forecast is due 2 h before gate closure (Reg. 543/2013 Art. 6.1.b),
+# wind/solar by 18:00 (Art. 14.1.d). Phase D features use only vintages first seen before gate
+# closure in live mode. Actuals arrive with the re-fetches (+1 day, +2, +7), which also add later
+# forecast vintages (kept; scripts/first_seen_report.py measures how often they differ).
 # Gold runs for the day before yesterday (offset -2) after the +1 re-fetch, and again after +2/+7.
 version: 1
 schedules:
   load_entsoe_daily:
-    why: day-ahead load forecast for tomorrow, before the day (point in time); actuals and late intervals via the +1/+2/+7 re-fetches
-    cron: "0 20 * * *"
+    why: day-ahead load forecast for tomorrow, fetched before gate closure (first-seen times, D0 decision 8); actuals and late intervals via the +1/+2/+7 re-fetches
+    cron: "30 9 * * *"
     tz: Europe/Brussels
     offset_days: 1
     catchup: true
     start: 2026-11-28
     refetch_after_days: [1, 2, 7]
   generation_entsoe_daily:
-    why: wind/solar day-ahead forecast for tomorrow, before the day; generation per type and late series via the +1/+2/+7 re-fetches (ADR-B10)
-    cron: "15 20 * * *"
+    why: wind/solar day-ahead forecast for tomorrow from before gate closure until published (first-seen times, D0 decision 8); generation per type and late series via the +1/+2/+7 re-fetches (ADR-B10)
+    cron: "35 9 * * *"
     tz: Europe/Brussels
     offset_days: 1
     catchup: true
