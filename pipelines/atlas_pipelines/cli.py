@@ -132,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     dq = sub.add_parser("dq-report", help="B6: daily data-quality report from run manifests")
     dq.add_argument("--date", required=True, help="UTC day YYYY-MM-DD (runs finished that day)")
     f = sub.add_parser("fetch-fixture")
-    f.add_argument("source", choices=["openmeteo", "entsoe"])
+    f.add_argument("source", choices=["openmeteo", "entsoe", "openmeteo-run"])
+    f.add_argument("--run", help="openmeteo-run: UTC init time, e.g. 2026-11-17T00:00 (D1)")
     f.add_argument("--location", help="openmeteo: <market>:<zone>")
     f.add_argument("--zone", help="entsoe: zone code, e.g. ES")
     f.add_argument("--label", help="entsoe: file label, e.g. normal_A01")
@@ -140,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
                    choices=["prices", "load_actual", "load_forecast_da", "generation_actual", "wind_solar_forecast_da",
                             "reserves_daily", "imbalance_prices"],
                    help="entsoe: data item (prices = A44 day-ahead; others: sources/entsoe/requests.py)")
-    f.add_argument("--date", required=True)
+    f.add_argument("--date", default=None)
     f.add_argument("--out", default=str(config.REPO_ROOT / "pipelines" / "tests" / "fixtures"))
     args = ap.parse_args(argv)
     _load_dotenv(config.REPO_ROOT / ".env", ("ENTSOE_TOKEN", "EIA_API_KEY"))
@@ -185,6 +186,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "fetch-fixture":
         if args.source == "entsoe":
             return fetch_fixture_entsoe(args, registry)
+        if args.source == "openmeteo-run":
+            return fetch_fixture_openmeteo_run(args, registry)
+        if not args.date:
+            print("--date is required for this source")
+            return 2
         if not args.location:
             print("--location is required for openmeteo")
             return 2
@@ -848,3 +854,52 @@ def internal_report_command(args, lake: str) -> int:
         shutil.copyfile(src, dst)
         print(f"{month}: {dst} ({p['content_hash'][:19]}...)")
     return 1 if bad else 0
+
+
+def fetch_fixture_openmeteo_run(args, registry) -> int:
+    """D1: one Open-Meteo Single Runs response (ECMWF IFS, one init time, one point) saved unchanged.
+
+    Run by the owner (network). Never overwrites; writes a .meta.json with the URL, status,
+    fetch time and SHA-256, like the other fixture commands.
+    """
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    from atlas_pipelines.core.hashing import sha256_bytes
+    from atlas_pipelines.core.http import RateLimiter, http_get
+    from atlas_pipelines.core.limits import load_limit
+    from atlas_pipelines.core.markets import iso_utc
+    from atlas_pipelines.sources.openmeteo import archive, runs
+
+    locations = {l.id: l for l in archive.load_locations(config.REPO_ROOT / "config" / "locations" / "openmeteo.yaml", registry)}
+    if args.location not in locations or not args.run:
+        print(f"--location (one of {sorted(locations)}) and --run (UTC init, e.g. 2026-11-17T00:00) are required")
+        return 2
+    loc = locations[args.location]
+    try:
+        run_init = datetime.fromisoformat(args.run).replace(tzinfo=timezone.utc)
+        params = runs.request_params(loc, run_init)
+    except ValueError as e:
+        print(f"bad --run: {e}")
+        return 2
+    out_dir = Path(args.out) / "openmeteo"
+    stem = runs.fixture_stem(loc, run_init)
+    body_path, meta_path = out_dir / f"{stem}.json", out_dir / f"{stem}.meta.json"
+    if body_path.exists() or meta_path.exists():
+        print(f"refusing to overwrite {body_path}")
+        return 1
+    limiter = RateLimiter(load_limit("openmeteo", config.REPO_ROOT / "config" / "limits").rpm)
+    res = http_get(runs.BASE_URL, params, limiter=limiter)
+    print(f"{res.url_redacted} -> {res.status} {res.outcome} {res.error_class or ''}")
+    if res.outcome == "unknown":
+        print(f"not saved: {res.detail}")
+        return 1
+    out_dir.mkdir(parents=True, exist_ok=True)
+    body_path.write_bytes(res.body)
+    meta = {"source": "openmeteo_single_runs", "location_id": loc.id, "run_init_utc": params["run"],
+            "model": runs.MODEL, "point": {"latitude": loc.latitude, "longitude": loc.longitude, "label": loc.label},
+            "url": res.url_redacted, "http_status": res.status, "outcome": res.outcome,
+            "fetched_at": iso_utc(datetime.now(timezone.utc)), "sha256": sha256_bytes(res.body), "bytes": len(res.body)}
+    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"saved {body_path} ({len(res.body)} bytes)")
+    return 0 if res.outcome == "succeeded" else 1

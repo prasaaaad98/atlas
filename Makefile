@@ -234,6 +234,21 @@ fixture-entsoe-fundamentals: ## OWNER-RUN (network, ENTSOE_TOKEN): load + genera
 	  $(ATLAS) fetch-fixture entsoe --zone $$z --date $${dl%%:*} --data $$d --label $${dl##*:}_$$d || true; \
 	done; done; done
 
+fixture-openmeteo-runs: ## OWNER-RUN (network): Open-Meteo Single Runs (ECMWF IFS) responses for D1: 3 points x the D-1 00 UTC runs of a normal day, both DST days and an early-archive day, plus one run before the archive starts (an error answer)
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:DE_LU --run 2026-11-17T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:DE_LU --run 2026-03-28T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:DE_LU --run 2025-10-25T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:DE_LU --run 2024-03-15T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:ES --run 2026-11-17T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:ES --run 2026-03-28T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:ES --run 2025-10-25T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:ES --run 2024-03-15T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:SE3 --run 2026-11-17T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:SE3 --run 2026-03-28T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:SE3 --run 2025-10-25T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:SE3 --run 2024-03-15T00:00
+	-$(ATLAS) fetch-fixture openmeteo-run --location entsoe:DE_LU --run 2024-02-01T00:00
+
 fixture-entsoe-neighbours: ## OWNER-RUN (network, ENTSOE_TOKEN): day-ahead price fixtures for the 15 Phase D neighbour zones: a normal day, both DST days, the 15-min switch day
 	@for z in FR NL BE AT PL CZ DK1 DK2 CH NO2 SE4 PT SE2 NO1 FI; do for dl in 2026-11-18:normal 2026-03-29:spring_dst 2025-10-26:fall_dst 2025-10-01:first_15min; do \
 	  $(ATLAS) fetch-fixture entsoe --zone $$z --date $${dl%%:*} --label $${dl##*:} || true; \
