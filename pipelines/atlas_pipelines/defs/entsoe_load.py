@@ -25,6 +25,7 @@ from atlas_pipelines.core.http import RateLimiter, http_get
 from atlas_pipelines.core.lake import absolute_path, attempt_dir, relative_uri, write_parquet_atomic
 from atlas_pipelines.core.markets import Market, iso_utc
 from atlas_pipelines.core.pipeline import Pipeline, TaskDef
+from atlas_pipelines.core.schemas import DEMAND
 from atlas_pipelines.core.task import CheckResult, Materialization, RetryableTaskError, TaskContext
 from atlas_pipelines.defs.prices import TOKEN_ENV, _limiter, base_url
 from atlas_pipelines.sources.adapter import write_bronze
@@ -119,6 +120,8 @@ def make_load_task(market: Market, zone: str, *, opener=None, now: Callable[[], 
             return mats, results
         cur = ctx.resolve_input(f"silver.{ds}", ctx.partition_key)
         previous = pl.read_parquet(absolute_path(ctx.lake_root, cur["uri"])) if cur else None
+        previous, layout = vintages.previous_in_layout(previous, DEMAND, cur)
+        results += layout
         demand = vintages.carry_vintages(pl.concat(frames), previous, due)
         vcfg = stats.load_config()
         history = [h.filter(pl.col("kind") == "actual")

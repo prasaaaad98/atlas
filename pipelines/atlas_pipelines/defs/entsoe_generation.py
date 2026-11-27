@@ -27,6 +27,7 @@ from atlas_pipelines.core.http import RateLimiter, http_get
 from atlas_pipelines.core.lake import absolute_path, attempt_dir, relative_uri, write_parquet_atomic
 from atlas_pipelines.core.markets import Market, iso_utc
 from atlas_pipelines.core.pipeline import Pipeline, TaskDef
+from atlas_pipelines.core.schemas import GENERATION
 from atlas_pipelines.core.task import CheckResult, Materialization, RetryableTaskError, TaskContext
 from atlas_pipelines.defs.entsoe_load import kinds_due, load_section
 from atlas_pipelines.defs.prices import TOKEN_ENV, _limiter, base_url
@@ -116,6 +117,8 @@ def make_generation_task(market: Market, zone: str, *, opener=None, now: Callabl
             return mats, results
         cur = ctx.resolve_input(f"silver.{ds}", ctx.partition_key)
         previous = pl.read_parquet(absolute_path(ctx.lake_root, cur["uri"])) if cur else None
+        previous, layout = vintages.previous_in_layout(previous, GENERATION, cur)
+        results += layout
         out_df = vintages.carry_vintages(pl.concat(frames), previous, due)
         results.append(vintages.vintages_superset_check(out_df, previous))
         out = attempt_dir(ctx.lake_root, "silver", ds, "date", ctx.partition_key, ctx.attempt_id) / "part-0.parquet"

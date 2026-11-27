@@ -16,6 +16,24 @@ from atlas_pipelines.core.markets import iso_utc
 from atlas_pipelines.core.task import CheckResult
 
 
+def previous_in_layout(previous: pl.DataFrame | None, schema: dict, current: dict | None) -> tuple[pl.DataFrame | None, list[CheckResult]]:
+    """The previous silver partition, if it has the current layout; otherwise None plus a warn check.
+
+    A layout change (e.g. generation-2 -> generation-3, ADR-B09) starts a new vintage history: old
+    rows are never re-shaped into the new layout by guesswork. Nothing is lost: the earlier silver
+    file stays unchanged at its attempt path, and its raw answers stay in bronze.
+    """
+    if previous is None:
+        return None, []
+    missing = [c for c in schema if c not in previous.columns]
+    if not missing:
+        return previous, []
+    return None, [CheckResult("previous_layout_current", "warn", False, {
+        "previous_uri": (current or {}).get("uri"), "previous_schema": (current or {}).get("schema_version"),
+        "missing_columns": missing,
+        "rule": "layout changed: earlier vintages not carried; the earlier file and its bronze are kept unchanged"})]
+
+
 def carry_vintages(new: pl.DataFrame, previous: pl.DataFrame | None,
                    fetched_kinds: tuple[str, ...] = ("actual", "forecast")) -> pl.DataFrame:
     if previous is None or previous.is_empty():

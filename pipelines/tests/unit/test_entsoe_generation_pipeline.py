@@ -109,3 +109,33 @@ def test_absent_document_is_still_retried_while_recent(lake, monkeypatch):
     for t in ("solar", "wind_onshore"):
         c = checks[f"series_complete:{t}_forecast"]
         assert not c["passed"] and c["metrics"] == {"fuel_type": t, "required": True, "series_severity": "blocking", "absent": True}
+
+
+def to_old_layout(lake, asset, day):
+    """Rewrite the current silver file in the generation-2 layout (source_fuel_code, no direction,
+    no series_complete), as real 2026-11-26 ingests left it, and point at it. Values unchanged."""
+    from atlas_pipelines.core.hashing import sha256_file
+    from atlas_pipelines.core.manifest import set_pointer
+    cur = read_pointer(lake, asset, day)
+    old = pl.read_parquet(Path(lake) / cur["uri"]).rename({"source_type": "source_fuel_code"}).drop("direction", "series_complete")
+    uri = cur["uri"].replace("part-0.parquet", "old-layout.parquet")
+    old.write_parquet(Path(lake) / uri)
+    set_pointer(lake, {**cur, "uri": uri, "content_hash": sha256_file(Path(lake) / uri), "schema_version": "generation-2"})
+    return uri, (Path(lake) / uri).read_bytes()
+
+
+def test_reingest_over_an_older_layout_starts_a_new_history_and_keeps_the_old_file(lake, monkeypatch):
+    """Failure case (owner's re-ingest, 2026-11-27): the previous silver is in the generation-2 layout."""
+    monkeypatch.setenv("ENTSOE_TOKEN", TOKEN)
+    t1, t2 = datetime(2026, 11, 26, 15, tzinfo=UTC), datetime(2026, 11, 27, 15, tzinfo=UTC)
+    assert run(lake, "SE3", "2026-11-18", "SE3_2026-11-18_normal", t1).status == "SUCCEEDED"
+    old_uri, old_bytes = to_old_layout(lake, "silver.generation__entsoe_se3", "2026-11-18")
+    r = run(lake, "SE3", "2026-11-18", "SE3_2026-11-18_normal", t2)
+    assert r.status == "SUCCEEDED", [(x.task, x.error) for x in r.tasks]
+    c = {c["check_name"]: c for c in r.tasks[0].checks}
+    assert (c["previous_layout_current"]["severity"], c["previous_layout_current"]["passed"]) == ("warn", False)
+    assert c["previous_layout_current"]["metrics"]["previous_uri"] == old_uri
+    assert c["forecast_vintages_superset"]["passed"]
+    df = pl.read_parquet(Path(lake) / read_pointer(lake, "silver.generation__entsoe_se3", "2026-11-18")["uri"])
+    assert df["fetched_at_utc"].unique().to_list() == [t2]  # old rows never re-shaped by guesswork
+    assert (Path(lake) / old_uri).read_bytes() == old_bytes  # the earlier file is kept unchanged

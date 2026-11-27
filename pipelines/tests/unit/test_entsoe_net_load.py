@@ -215,3 +215,17 @@ def test_missing_silver_waits_then_blocks(lake):
     task = make_net_load_task(M, "DE_LU", now=lambda: datetime(2026, 12, 1, tzinfo=UTC))
     r = run_pipeline(Pipeline("g", "Europe/Brussels", (task,)), DAY, lake)
     assert r.status == "FAILED" and "inputs_current" in r.tasks[0].error
+
+
+def test_generation_silver_in_an_older_layout_blocks_gold_with_a_named_check(lake, monkeypatch):
+    """Failure case (2026-11-27): gold over the generation-2 layout crashed instead of blocking."""
+    from test_entsoe_generation_pipeline import to_old_layout
+    monkeypatch.setenv("ENTSOE_TOKEN", TOKEN)
+    ingest(lake, TA, REAL)
+    to_old_layout(lake, "silver.generation__entsoe_de_lu", DAY)
+    r = run_pipeline(Pipeline("g", "Europe/Brussels", (make_net_load_task(M, "DE_LU", now=lambda: TA),)), DAY, lake)
+    t = r.tasks[0]
+    assert r.status == "FAILED" and "Traceback" not in (t.error or "") and "input_layout_current" in t.error
+    c = {c["check_name"]: c for c in t.checks}["input_layout_current"]
+    assert c["metrics"]["missing_columns"] == {"silver.generation__entsoe_de_lu": ["source_type", "direction", "series_complete"]}
+    assert read_pointer(lake, "gold.net_load__entsoe_de_lu", DAY) is None

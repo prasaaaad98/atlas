@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from atlas_pipelines.core.markets import Market
 from atlas_pipelines.core.pipeline import Pipeline, TaskDef
+from atlas_pipelines.core.schemas import DEMAND, GENERATION
 from atlas_pipelines.core.task import CheckResult, RetryableTaskError, TaskContext
 from atlas_pipelines.defs.eia import _verified_input, _write_gold
 from atlas_pipelines.defs.entsoe_load import load_section
@@ -22,6 +23,7 @@ from atlas_pipelines.gold import net_load
 from atlas_pipelines.sources.entsoe import generation as gen
 
 CODE_VERSION = "entsoe_gold-1"
+LAYOUT = {"demand": DEMAND, "generation": GENERATION}  # the silver layouts gold reads
 
 
 def _utcnow() -> datetime:
@@ -50,6 +52,13 @@ def make_net_load_task(market: Market, zone: str, *, now: Callable[[], datetime]
                 raise RetryableTaskError("source_not_ready", f"gold {zone} {ctx.partition_key}: waiting for {missing}",
                                          retry_after_s=1800)
             return [], [CheckResult("inputs_current", "blocking", False, {"missing": missing})]
+        # An input in an older silver layout blocks with a named check (re-ingest that day),
+        # never a crash halfway through the build.
+        stale = {assets[k]: [c for c in LAYOUT[k] if c not in frames[k].columns] for k in assets}
+        stale = {a: cols for a, cols in stale.items() if cols}
+        if stale:
+            return [], [CheckResult("input_layout_current", "blocking", False,
+                                    {"missing_columns": stale, "action": "re-ingest silver for this day, then re-run gold"})]
         nl, mix, results = net_load.build(frames["demand"], frames["generation"], market, zone, day, required, defs, hashes)
         if any(c.severity == "blocking" and not c.passed for c in results):
             return [], results
