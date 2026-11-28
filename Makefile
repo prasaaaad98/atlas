@@ -198,6 +198,11 @@ pipelines-venv: ## create pipelines/.venv and install the package with pinned de
 demo-lt-e0:    ## Offline Phase E preparation checklist; no downloads, installs or model solves
 	$(PY) -m atlas_pipelines.lt.preflight
 
+LT_PY ?= local_only/lt/pypsa-eur/.pixi/envs/default/python.exe
+.PHONY: demo-lt-e0-inputs
+demo-lt-e0-inputs: ## Inspect verified local TYNDP inputs; incomplete draft JSON, no model run
+	$(LT_PY) scripts/lt_e0_draft.py
+
 pipelines-test: ## Python unit, golden and property tests (no network)
 	$(PY) -m pytest -q -c pipelines/pyproject.toml pipelines/tests
 
