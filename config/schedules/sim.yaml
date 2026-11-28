@@ -29,7 +29,7 @@ schedules:
     cron: "30 17 * * *"
     tz: Europe/Brussels
     grain: month
-    catchup: true
+    catchup: false           # the engine allows catch-up on day grain only; missed months are re-run by a backfill
     start: 2026-11-01
     refetch_after_days: [7]
   index_entsoe_monthly:
@@ -37,7 +37,7 @@ schedules:
     cron: "0 11 * * *"
     tz: Europe/Brussels
     grain: month
-    catchup: true
+    catchup: false           # the engine allows catch-up on day grain only; missed months are re-run by a backfill
     start: 2026-11-01
     refetch_after_days: [3]
   report_entsoe_monthly:
@@ -46,5 +46,5 @@ schedules:
     tz: Europe/Brussels
     grain: month
     offset_months: -1
-    catchup: true
+    catchup: false           # the engine allows catch-up on day grain only; missed months are re-run by a backfill
     start: 2026-11-01

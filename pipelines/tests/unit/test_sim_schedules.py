@@ -42,3 +42,12 @@ def test_shadow_schedules_run_before_gate_closure_and_never_catch_up():
     hh, mm = (int(x) for x in sh["cron"].split()[1::-1])
     assert (hh, mm) < tuple(int(x) for x in gate.split(":"))
     assert schedules["shadow_score_entsoe_daily"]["offset_days"] == -1
+
+
+def test_month_grain_schedules_do_not_ask_for_catchup():
+    """The control plane rejects catch-up on month-grain schedules (HTTP 400, 2026-11-28); every schedule
+    file must respect that, or `schedules apply` fails for those pipelines."""
+    for f in (REPO / "config" / "schedules").glob("*.yaml"):
+        for name, spec in load_schedules(f).items():
+            if spec.get("grain") == "month":
+                assert not spec.get("catchup"), f"{f.name}: {name}"
