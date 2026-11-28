@@ -1,0 +1,36 @@
+# LT-E0 preparation proposal, not PyPSA configuration or scenario market data.
+# Read by atlas_pipelines.lt.preflight; owner decisions stay false until confirmed.
+version: 1
+market_registry: entsoe
+zones: [DE_LU, ES, SE3]
+work_dir: local_only/lt
+model:
+  repository: https://github.com/PyPSA/pypsa-eur
+  tag: v2026.09.0
+  commit: c8209014468dbb3bf43257f45d34abc6e3c8c898
+  installed: false
+milestone_years: [2027, 2030, 2035, 2040]
+scenario_names: [central, low, high]
+real_price_base_year: 2026
+weather_cases: 3
+weather_summary: sensitivity_range
+# Proposal: 2025 stays untouched for the hourly model's final test.
+# Quarter-hour downscaling needs a separate later split, not this historical split.
+hindcast_split:
+  train: [2023]
+  selection: [2024]
+  test: [2025]
+compute_policy: local_only_benchmark_when_resources_permit
+acceptance:
+  annual_revenue_relative_error_per_zone: 0.15
+  near_zero_reference_rule: pending
+decisions:
+  scope_confirmed: true
+  compute_budget_confirmed: true
+  acceptance_threshold_confirmed: true
+  launch_sequence_confirmed: false
+evidence:
+  environment_verified: false
+  workflow_input_audit_complete: false
+  real_network_fixture_saved: false
+  compute_benchmark_recorded: false

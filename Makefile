@@ -194,6 +194,10 @@ pipelines-venv: ## create pipelines/.venv and install the package with pinned de
 	python -m venv pipelines/.venv
 	$(firstword $(wildcard pipelines/.venv/Scripts/python.exe pipelines/.venv/bin/python)) -m pip install -e "pipelines[dev]"
 
+.PHONY: demo-lt-e0
+demo-lt-e0:    ## Offline Phase E preparation checklist; no downloads, installs or model solves
+	$(PY) -m atlas_pipelines.lt.preflight
+
 pipelines-test: ## Python unit, golden and property tests (no network)
 	$(PY) -m pytest -q -c pipelines/pyproject.toml pipelines/tests
 
