@@ -57,9 +57,16 @@ for i in $(seq "$WORKERS"); do start_worker "$i"; done
 
 last_kill=$(date +%s)
 while true; do
-  status=$(curl -s "$ATLAS_URL/backfills/$BACKFILL" | "$PY" -c 'import json,sys; b=json.load(sys.stdin); r=b["runs"]; print(b["status"], "next", b["next_partition"], "runs", r["Total"], "active", r["Active"], "ok", r["Succeeded"], "failed", r["Failed"])')
+  # A failed or empty status reply (control plane busy or restarting) is retried, never read as "finished":
+  # only a terminal backfill status ends the loop (2026-11-28: an empty reply ended an ECB backfill early).
+  status=$(curl -s -m 20 "$ATLAS_URL/backfills/$BACKFILL" | "$PY" -c 'import json,sys
+try:
+    b=json.load(sys.stdin); r=b["runs"]
+    print(b["status"], "next", b["next_partition"], "runs", r["Total"], "active", r["Active"], "ok", r["Succeeded"], "failed", r["Failed"])
+except Exception as e:
+    print("UNKNOWN status reply unreadable:", type(e).__name__)' 2>/dev/null)
   echo "$(date -u +%H:%M:%S) $status"
-  [ "${status%% *}" != "RUNNING" ] && break
+  case "${status%% *}" in SUCCEEDED|CANCELED) break ;; esac
   if [ "$CHAOS" = "1" ] && [ $(( $(date +%s) - last_kill )) -ge "$CHAOS_EVERY" ]; then
     i=$(( RANDOM % WORKERS + 1 )); kill -9 "${W[$i]}" 2>/dev/null || true
     echo "chaos: killed worker $i"; sleep 2; start_worker "$i"; last_kill=$(date +%s)
