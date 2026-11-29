@@ -103,7 +103,7 @@ def inspect(raw):
         "scenarios": {"central": "candidate source inputs only", "low": None, "high": None},
         "pending": ["currency_conversion", "2027_assumptions", "zone_aggregation",
                     "low_high_inputs", "weather_cases", "complete_network_inputs",
-                    "historical_co2_source", "workflow_verification", "benchmark"],
+                    "historical_co2_integration", "workflow_verification", "benchmark"],
     }
 
 

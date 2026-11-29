@@ -1,0 +1,10 @@
+# Internal E0 historical cost proxy; read by the EEX source adapter, not a trade signal.
+version: 1
+contract: T3PA
+excluded_contracts: [EAA3]
+success_status: successful
+excluded_statuses: [cancelled, canceled]
+currency: EUR
+unit: EUR/tCO2
+price_basis: nominal_at_auction
+usage: internal_research_only

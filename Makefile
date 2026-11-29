@@ -203,6 +203,10 @@ LT_PY ?= local_only/lt/pypsa-eur/.pixi/envs/default/python.exe
 demo-lt-e0-inputs: ## Inspect verified local TYNDP inputs; incomplete draft JSON, no model run
 	$(LT_PY) scripts/lt_e0_draft.py
 
+.PHONY: demo-lt-e0-carbon
+demo-lt-e0-carbon: ## Offline, internal monthly EUA proxy from owner-fetched EEX history
+	$(LT_PY) scripts/lt_e0_carbon.py
+
 pipelines-test: ## Python unit, golden and property tests (no network)
 	$(PY) -m pytest -q -c pipelines/pyproject.toml pipelines/tests
 
