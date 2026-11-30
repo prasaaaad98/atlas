@@ -94,6 +94,41 @@ type Store interface {
 
 func Handler(s Store, log *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
+	if budget, ok := s.(interface {
+		ConfigureRequestBudget(context.Context, store.RequestBudgetConfig) error
+		ReserveRequest(context.Context, string, int64) (store.RequestReservation, error)
+		FinishRequest(context.Context, string, string, float64) error
+	}); ok {
+		mux.HandleFunc("POST /request-budgets", func(w http.ResponseWriter, r *http.Request) {
+			var c store.RequestBudgetConfig
+			if !decode(w, r, &c) {
+				return
+			}
+			err := budget.ConfigureRequestBudget(r.Context(), c)
+			respond(w, log, http.StatusOK, map[string]bool{"configured": err == nil}, err)
+		})
+		mux.HandleFunc("POST /request-budgets/{key}/reserve", func(w http.ResponseWriter, r *http.Request) {
+			var q struct {
+				Rows int64 `json:"rows"`
+			}
+			if !decode(w, r, &q) {
+				return
+			}
+			out, err := budget.ReserveRequest(r.Context(), r.PathValue("key"), q.Rows)
+			respond(w, log, http.StatusOK, out, err)
+		})
+		mux.HandleFunc("POST /request-budgets/{key}/finish", func(w http.ResponseWriter, r *http.Request) {
+			var q struct {
+				Token    string  `json:"token"`
+				Cooldown float64 `json:"cooldown"`
+			}
+			if !decode(w, r, &q) {
+				return
+			}
+			err := budget.FinishRequest(r.Context(), r.PathValue("key"), q.Token, q.Cooldown)
+			respond(w, log, http.StatusOK, map[string]bool{"finished": err == nil}, err)
+		})
+	}
 	obs := newObserver()
 	mux.HandleFunc("GET /metrics", obs.metricsHandler(s, log))
 	mux.HandleFunc("GET /ui/runs/{id}", uiRun(s, log))
