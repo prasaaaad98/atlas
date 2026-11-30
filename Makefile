@@ -5,6 +5,9 @@
 
 COMPOSE      := docker compose -f deploy/compose/docker-compose.yml
 DATABASE_URL ?= postgres://atlas:atlas@localhost:5432/atlas?sslmode=disable
+# Override only when local non-package directories prevent recursive enumeration.
+GO_PACKAGES ?= ./...
+
 
 # Git Bash on Windows rewrites arguments like /migrations into Windows paths before
 # Docker sees them; this turns that off (no effect on Linux/CI).
@@ -47,14 +50,14 @@ build:
 	go build -o bin/atlas ./cmd/atlas
 
 test:          ## unit + integration tests
-	go test ./...
+	go test $(GO_PACKAGES)
 
 # The race detector needs cgo. On Windows that means gcc on PATH (WinLibs via
 # `winget install BrechtSanders.WinLibs.POSIX.UCRT`); cgo is forced on here
 # because Go silently disables it when it can't find a compiler.
 test-race: export CGO_ENABLED = 1
 test-race:     ## tests with the race detector (needs a C compiler)
-	go test -race ./...
+	go test -race $(GO_PACKAGES)
 
 vet:
 	go vet ./...
@@ -382,3 +385,10 @@ demo-b10:      ## offline: owner mapping (v2), per-series completeness, gold net
 entsoe-schedule: up migrate ## OWNER-RUN: register the ENTSO-E load/generation/gold pipelines and apply config/schedules/entsoe.yaml (control plane running)
 	$(ATLAS) limits sync
 	$(ATLAS) schedules apply config/schedules/entsoe.yaml
+
+.PHONY: demo-gridstatus gridstatus-preflight
+demo-gridstatus: ## Offline seven-day single-hub pilot using saved real fixtures
+	$(PY) scripts/gridstatus_demo.py
+
+gridstatus-preflight: ## OWNER-RUN: account limits; does not configure budget or fetch prices
+	$(PY) scripts/gridstatus_preflight.py

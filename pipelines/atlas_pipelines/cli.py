@@ -162,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--date", default=None)
     f.add_argument("--out", default=str(config.REPO_ROOT / "pipelines" / "tests" / "fixtures"))
     args = ap.parse_args(argv)
-    _load_dotenv(config.REPO_ROOT / ".env", ("ENTSOE_TOKEN", "EIA_API_KEY"))
+    _load_dotenv(config.REPO_ROOT / ".env", ("ENTSOE_TOKEN", "EIA_API_KEY", "GRID_STATUS", "GRIDSTATUS_API_KEY"))
 
     lake = args.lake_root or config.lake_root()
     registry = load_registry(config.markets_dir())
@@ -521,7 +521,7 @@ def schedule_report_text(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def atlas_pointers(client) -> list[dict]:
+def atlas_pointers(client, prefixes: tuple[str, ...] | None = None) -> list[dict]:
     """Every current pointer Atlas holds: only fenced, check-passing materializations (ADR-013)."""
     from atlas_pipelines.worker import AtlasError
 
@@ -530,6 +530,8 @@ def atlas_pointers(client) -> list[dict]:
         raise AtlasError(status, assets, "GET /assets")
     out = []
     for a in assets or []:
+        if prefixes is not None and not a['key'].startswith(prefixes):
+            continue
         status, parts = client.call("GET", f"/assets/{a['key']}/partitions?limit=20000")
         if status != 200:
             raise AtlasError(status, parts, f"GET /assets/{a['key']}/partitions")

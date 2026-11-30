@@ -74,7 +74,21 @@ except Exception as e:
   sleep 30
 done
 
-$ATLAS catalog --from-atlas
+# A finished cursor may include failed runs. Never report successful coverage
+# or let a staged caller continue merely because all runs became terminal.
+"$PY" - "$ATLAS_URL/backfills/$BACKFILL" <<'PYEOF'
+import json, sys
+from urllib.request import urlopen
+with urlopen(sys.argv[1], timeout=20) as response:
+    b = json.load(response)
+r = b['runs']
+if b['status'] != 'SUCCEEDED' or r['Total'] == 0 or r['Succeeded'] != r['Total']:
+    raise SystemExit(f"Backfill incomplete: {b['status']} {r}; inspect failed runs before continuing")
+PYEOF
+
+# Staged callers may defer the global DuckDB rebuild until their final stage;
+# the authoritative Atlas pointers and the selected file hashes are still checked.
+if [ "${REBUILD_CATALOG:-1}" = 1 ]; then $ATLAS catalog --from-atlas; fi
 "$PY" - "$LAKE" "$PREFIXES" <<'PYEOF'
 import os, sys
 from pathlib import Path
@@ -82,7 +96,7 @@ from atlas_pipelines.cli import atlas_pointers
 from atlas_pipelines.core.hashing import sha256_file
 from atlas_pipelines.worker import AtlasClient, urllib_send
 lake, prefixes = Path(sys.argv[1]), tuple(sys.argv[2].split(","))
-ps = [p for p in atlas_pointers(AtlasClient(urllib_send(os.environ["ATLAS_URL"]))) if p["asset_key"].startswith(prefixes)]
+ps = atlas_pointers(AtlasClient(urllib_send(os.environ["ATLAS_URL"])), prefixes)
 bad = [p for p in ps if not (lake / p["uri"]).exists() or sha256_file(lake / p["uri"]) != p["content_hash"]]
 print(f"current pointers {prefixes}: {len(ps)}; missing or corrupt files: {len(bad)}")
 for p in bad[:20]:
