@@ -1,0 +1,4 @@
+# Shared task admission; per-request reservations separately enforce quota/pacing.
+key: gridstatus
+rpm: 6
+max_concurrency: 1

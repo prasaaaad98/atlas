@@ -1,0 +1,23 @@
+# Single-hub DA research scope; sourced from hosted metadata/fixtures 2026-11-30.
+registry_version: 1
+id: ercot
+name: ERCOT North Hub day-ahead
+timezone: America/Chicago
+currency: USD
+zones: [HB_NORTH]
+products:
+  DAM:
+    canonical_market: ERCOT_DAM
+    intervals: [{effective_from: 2022-01-01, minutes: 60}]
+    price_floor: null
+    price_cap: null
+    gate_closure_local: null
+    publication_local: null
+gridstatus:
+  dataset: ercot_spp_day_ahead_hourly
+  location: HB_NORTH
+  location_type: Trading Hub
+  price_column: spp
+  history_start: '2022-01-01'
+  history_end: '2026-11-29'
+  source: https://www.ercot.com/mp/data-products/data-product-details?id=NP4-190-CD

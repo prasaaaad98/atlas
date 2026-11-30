@@ -1,0 +1,24 @@
+# Single-hub DA research scope; sourced from hosted metadata/fixtures 2026-11-30.
+registry_version: 1
+id: pjm
+name: PJM Western Hub day-ahead
+timezone: America/New_York
+currency: USD
+zones: [WESTERN_HUB]
+products:
+  DAM:
+    canonical_market: PJM_DAM
+    intervals: [{effective_from: 2022-01-01, minutes: 60}]
+    price_floor: null
+    price_cap: null
+    gate_closure_local: null
+    publication_local: null
+gridstatus:
+  dataset: pjm_lmp_day_ahead_hourly
+  location: WESTERN HUB
+  location_id: 51288
+  location_type: HUB
+  price_column: lmp
+  history_start: '2022-01-01'
+  history_end: '2026-11-29'
+  source: https://dataminer2.pjm.com/feed/da_hrl_lmps/definition
