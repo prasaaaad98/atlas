@@ -26,6 +26,23 @@ REGISTRY = load_registry(REPO / "config" / "markets")
 LOCATIONS = {l.id: l for l in archive.load_locations(REPO / "config" / "locations" / "openmeteo.yaml", REGISTRY)}
 CASES = sorted((FIXTURES / "openmeteo").glob("*.json")) if (FIXTURES / "openmeteo").exists() else []
 CASES = [p for p in CASES if not p.name.endswith(".meta.json")]
+# Forecast-run captures have run_init_utc, not the archive's delivery date.
+# Keep their provenance checks separate; they are not archive golden fixtures.
+RUN_CASES = [p for p in CASES if json.loads(p.with_suffix('.meta.json').read_text(encoding='utf-8')).get('source') == 'openmeteo_single_runs']
+CASES = [p for p in CASES if p not in RUN_CASES]
+
+
+@pytest.mark.parametrize('path', RUN_CASES, ids=[p.stem for p in RUN_CASES])
+def test_single_run_capture_provenance(path):
+    meta = json.loads(path.with_suffix('.meta.json').read_text(encoding='utf-8'))
+    assert sha256_file(path) == meta['sha256']
+    assert meta['run_init_utc'] and meta['location_id'] in LOCATIONS
+    doc = json.loads(path.read_bytes())
+    if meta['http_status'] != 200:
+        assert meta['outcome'] != 'succeeded'
+        assert doc.get('error') is True
+    else:
+        assert meta['outcome'] == 'succeeded' and 'hourly' in doc
 
 
 @pytest.mark.skipif(not CASES, reason="no real Open-Meteo fixtures saved yet (make fixture-openmeteo)")
