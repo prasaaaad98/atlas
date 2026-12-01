@@ -12,7 +12,7 @@ products:
     price_floor: null
     price_cap: null
     gate_closure_local: null
-    publication_local: null
+    publication_local: '13:30'
 gridstatus:
   dataset: ercot_spp_day_ahead_hourly
   location: HB_NORTH
@@ -21,3 +21,12 @@ gridstatus:
   history_start: '2022-01-01'
   history_end: '2026-11-29'
   source: https://www.ercot.com/mp/data-products/data-product-details?id=NP4-190-CD
+  operations:
+    start: '2026-11-30'
+    fetch_cron: '0 16 * * *'
+    freshness_cron: '0 19 * * *'
+    retry_seconds: 1800
+    max_attempts: 3
+    nominal_publication_local: '13:30'
+    publication_source: https://www.ercot.com/files/docs/2025/08/22/2026_01-Day-Ahead-Market-Operations.pdf
+    publication_note: Operator target on prior day; hosted availability unmeasured. Fetch/freshness times are Atlas operating choices.
