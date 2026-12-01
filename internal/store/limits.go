@@ -88,7 +88,28 @@ func admit(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 		key).Scan(&live, &recent); err != nil {
 		return false, err
 	}
-	return live < maxC && recent < rpm, nil
+	if live >= maxC || recent >= rpm {
+		return false, nil
+	}
+	// A shared request slot can be cooling down even when no task is live.
+	// Check before Claim creates an attempt: waiting for admission is not a
+	// failed execution. Lock order: task -> limit key -> optional budget -> run.
+	// The budget lock serializes this check with reserve/finish/configure;
+	// actual request allowance is still reserved by the client before HTTP.
+	var ready bool
+	err := tx.QueryRow(ctx, `SELECT period_end > clock_timestamp()
+		AND next_at <= clock_timestamp() AND active_until <= clock_timestamp()
+		AND requests_used < request_budget AND (row_budget=0 OR rows_reserved < row_budget)
+		FROM request_budgets WHERE key=$1 FOR NO KEY UPDATE`, key).Scan(&ready)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil // Sources without a request budget retain their normal limits.
+	}
+	if err != nil {
+		return false, err
+	}
+	// A budget has one request slot. Serialize tasks on that slot even if the
+	// generic limit key allows more, avoiding competing claims before reserve.
+	return ready && live == 0, nil
 }
 
 // pauseKey stops claims for a key after the source said "too many requests".

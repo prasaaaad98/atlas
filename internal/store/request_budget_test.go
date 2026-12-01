@@ -73,3 +73,112 @@ func TestRequestBudgetConcurrentAndCrashCharges(t *testing.T) {
 		t.Fatal("exhausted budget accepted")
 	}
 }
+
+func TestRequestBudgetWaitDoesNotConsumeTaskAttempts(t *testing.T) {
+	for _, condition := range []string{
+		"next_at=now()+interval '1 hour'",
+		"active_until=now()+interval '1 hour'",
+		"period_end=now()-interval '1 second'",
+		"requests_used=request_budget",
+		"rows_reserved=row_budget",
+	} {
+		t.Run(condition, func(t *testing.T) {
+			s := newStore(t)
+			ctx := context.Background()
+			if _, err := s.UpsertLimitKey(ctx, LimitKey{Key: "src", MaxConcurrency: 1, RPM: 1000}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ConfigureRequestBudget(ctx, RequestBudgetConfig{Key: "src", PeriodEnd: time.Now().Add(time.Hour), Requests: 10, Rows: 100, SpacingSeconds: 10}); err != nil {
+				t.Fatal(err)
+			}
+			mustRegister(t, s, oneTaskKeyed("budgeted", "src"))
+			run := mustSubmit(t, s, "budgeted", "2026-11-24", "live")
+			if _, err := s.pool.Exec(ctx, "UPDATE request_budgets SET "+condition+" WHERE key='src'"); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 5; i++ {
+				if _, ok, err := s.Claim(ctx, ClaimRequest{WorkerID: "poller"}); err != nil || ok {
+					t.Fatalf("busy budget admitted: ok=%v err=%v", ok, err)
+				}
+			}
+			var attempts int
+			if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM task_attempts WHERE run_id=$1", run.ID).Scan(&attempts); err != nil || attempts != 0 {
+				t.Fatalf("attempts=%d err=%v", attempts, err)
+			}
+			mustRegister(t, s, wideDef("unrelated", 1, 1))
+			mustSubmit(t, s, "unrelated", "2026-11-24", "backfill")
+			if c := mustClaim(t, s, "other"); c.PipelineName != "unrelated" {
+				t.Fatal("budget blocked unrelated work")
+			}
+			// Simulate replenishment/elapsed cooldown only in this isolated test DB.
+			if _, err := s.pool.Exec(ctx, "UPDATE request_budgets SET next_at=now()-interval '1 second',active_until=now()-interval '1 second',period_end=now()+interval '1 hour',requests_used=0,rows_reserved=0 WHERE key='src'"); err != nil {
+				t.Fatal(err)
+			}
+			c := mustClaim(t, s, "resumed")
+			if c.PipelineName != "budgeted" || c.AttemptNumber != 1 {
+				t.Fatalf("resume %+v", c)
+			}
+		})
+	}
+}
+
+func TestRequestBudgetSerializesTaskAdmission(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.UpsertLimitKey(ctx, LimitKey{Key: "src", MaxConcurrency: 5, RPM: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfigureRequestBudget(ctx, RequestBudgetConfig{Key: "src", PeriodEnd: time.Now().Add(time.Hour), Requests: 10, Rows: 100, SpacingSeconds: 10}); err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, s, oneTaskKeyed("budgeted", "src"))
+	mustSubmit(t, s, "budgeted", "2026-11-24", "backfill")
+	mustSubmit(t, s, "budgeted", "2026-11-25", "backfill")
+	first := mustClaim(t, s, "one")
+	if _, ok, err := s.Claim(ctx, ClaimRequest{WorkerID: "two"}); err != nil || ok {
+		t.Fatalf("second live task: %v %v", ok, err)
+	}
+	permit, err := s.ReserveRequest(ctx, "src", 24)
+	if err != nil || permit.Token == "" {
+		t.Fatalf("permit %+v %v", permit, err)
+	}
+	if err = s.FinishRequest(ctx, "src", permit.Token, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Start(ctx, first.AttemptID, StartRequest{FencingToken: first.FencingToken}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Complete(ctx, first.AttemptID, CompleteRequest{FencingToken: first.FencingToken}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Claim(ctx, ClaimRequest{WorkerID: "cooldown"}); err != nil || ok {
+		t.Fatalf("cooldown admitted: %v %v", ok, err)
+	}
+	if _, err = s.pool.Exec(ctx, "UPDATE request_budgets SET next_at=now()-interval '1 second' WHERE key='src'"); err != nil {
+		t.Fatal(err)
+	}
+	if c := mustClaim(t, s, "two"); c.AttemptNumber != 1 {
+		t.Fatalf("attempt %+v", c)
+	}
+	var used int
+	if err = s.pool.QueryRow(ctx, "SELECT requests_used FROM request_budgets WHERE key='src'").Scan(&used); err != nil || used != 1 {
+		t.Fatalf("admission charged budget: %d %v", used, err)
+	}
+}
+
+func TestRequestBudgetZeroRowAllowanceAdmitsMetadataTask(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.UpsertLimitKey(ctx, LimitKey{Key: "src", MaxConcurrency: 1, RPM: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfigureRequestBudget(ctx, RequestBudgetConfig{Key: "src", PeriodEnd: time.Now().Add(time.Hour), Requests: 1, Rows: 0, SpacingSeconds: 10}); err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, s, oneTaskKeyed("metadata", "src"))
+	mustSubmit(t, s, "metadata", "2026-11-24", "backfill")
+	mustClaim(t, s, "metadata-worker")
+	if permit, err := s.ReserveRequest(ctx, "src", 0); err != nil || permit.Token == "" {
+		t.Fatalf("zero-row permit: %+v %v", permit, err)
+	}
+}
