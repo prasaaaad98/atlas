@@ -25,11 +25,13 @@ from atlas_pipelines.defs.shadow_entsoe import shadow_pipelines
 from atlas_pipelines.defs.sim_spreads import spread_pipelines
 from atlas_pipelines.defs.weather import weather_pipelines
 from atlas_pipelines.defs.gridstatus_prices import gridstatus_pipelines
+from atlas_pipelines.defs.gridstatus_analytics import analytics_pipelines
 
 
 def build_pipelines(registry: dict[str, Market]) -> dict[str, Pipeline]:
     pipelines = demo_pipelines(registry) + calendar_pipelines(registry) + engine_demo_pipelines() + eia_pipelines(registry) + price_pipelines(registry) + load_pipelines(registry) + generation_pipelines(registry) + gold_pipelines(registry) + balancing_pipelines(registry) + weather_pipelines(registry) + spread_pipelines(registry) + sim_pipelines(registry) + fx_pipelines() + index_pipelines(registry) + report_pipelines(registry) + features_pipelines(registry) + shadow_pipelines(registry)
     pipelines += gridstatus_pipelines()
+    pipelines += analytics_pipelines()
     by_name = {p.name: p for p in pipelines}
     if len(by_name) != len(pipelines):
         raise ValueError("duplicate pipeline names")
