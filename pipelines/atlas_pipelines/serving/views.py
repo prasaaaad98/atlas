@@ -5,6 +5,7 @@ never raw tables, so publishing rights are enforced in one place. Each row carri
   zone rights (registry entsoe.publishing: raw_prices for price views, derived_index for derived views)
   AND every feature source a model used has commercial_use true (config/features/availability.yaml)
   AND the band rule (a model band is never publishable until ADR-D07's rule is met).
+US zones have no affirmative publishing rights; the existing gate defaults them to false.
 Today every zone is `unknown` and Open-Meteo is non-commercial, so every row is publishable = false:
 internal clients see everything, flagged; `public=True` queries refuse any non-publishable row.
 Views are built in an in-memory DuckDB attached read-only to the lake catalog (catalog.duckdb, current
@@ -22,9 +23,26 @@ import polars as pl
 import yaml
 
 from atlas_pipelines.core import config
+from atlas_pipelines.core.markets import load_registry
 
-SERVING_VERSION = "serving-1"
-ENTSOE_ZONES = ("DE_LU", "ES", "SE3")   # launch zones; publishing rights per zone in the registry
+SERVING_VERSION = "serving-2"
+
+
+def market_metadata() -> list[dict]:
+    """Supported research zones and units, sourced from the versioned registry."""
+    out = []
+    for key, market in load_registry(config.REPO_ROOT / "config" / "markets").items():
+        if key != "entsoe" and not market.raw.get("gridstatus"):
+            continue
+        product = market.product("DAM")
+        for zone in market.zones:
+            out.append(dict(id=key, zone=zone, market=product.canonical_market,
+                            currency=market.currency, timezone=market.timezone,
+                            native_index=bool(market.raw.get("gridstatus")),
+                            forecasts=key == "entsoe",
+                            intervals=[dict(effective_from=str(r.effective_from), minutes=r.minutes)
+                                       for r in product.intervals]))
+    return out
 
 
 class NotPublishable(PermissionError):
@@ -44,23 +62,25 @@ class ViewDef:
 VIEWS = {
     "prices_daily": ViewDef("prices_daily", "Day-ahead price statistics per zone and local day (time-weighted mean, "
                             "min, max, negative-price share)", "silver.power_prices",
-                            "SELECT zone, local_date, SUM(price * interval_minutes) / SUM(interval_minutes) AS mean_price, "
+                            "SELECT market, zone, local_date, SUM(price * interval_minutes) / SUM(interval_minutes) AS mean_price, "
                             "MIN(price) AS min_price, MAX(price) AS max_price, "
                             "SUM(CASE WHEN price < 0 THEN interval_minutes ELSE 0 END) * 1.0 / SUM(interval_minutes) AS negative_share, "
-                            "COUNT(*) AS intervals, ANY_VALUE(currency) AS currency FROM {t} GROUP BY zone, local_date",
+                            "COUNT(*) AS intervals, ANY_VALUE(currency) AS currency FROM {t} GROUP BY market, zone, local_date",
                             "raw_prices", "local_date"),
     "prices_intervals": ViewDef("prices_intervals", "Day-ahead prices per interval", "silver.power_prices",
-                                "SELECT zone, local_date, interval_start_utc, interval_minutes, price, currency FROM {t}",
+                                "SELECT market, zone, local_date, interval_start_utc, interval_minutes, price, currency FROM {t}",
                                 "raw_prices", "local_date"),
     "spreads": ViewDef("spreads", "Top-bottom spreads TB1/TB2/TB4 per zone and day (C2)", "gold.spread_index",
-                       "SELECT zone, local_date, product, spread_per_mwh, top_mean_price, bottom_mean_price, interval_minutes, "
+                       "SELECT market, zone, currency, local_date, product, spread_per_mwh, top_mean_price, bottom_mean_price, interval_minutes, "
                        "methodology_version FROM {t}", "derived_index", "local_date"),
     "index_monthly": ViewDef("index_monthly", "Virtual-battery index per zone, month, spec and band (C5)", "gold.index_monthly",
                              "SELECT zone, month, spec_id, band, foresight, days_included, days_in_month, complete, revenue_per_mw_eur, "
                              "revenue_per_mw_usd, annualised_per_mw_eur, capture_ratio, methodology_version FROM {t}",
                              "derived_index", "month"),
+    "battery_index_monthly": ViewDef("battery_index_monthly", "Native-currency perfect-foresight monthly upper benchmark",
+                                     "gold.battery_index_monthly", "SELECT * FROM {t}", "derived_index", "month"),
     "dispatch_day": ViewDef("dispatch_day", "Battery schedules per interval (C3/C4)", "gold.sim_dispatch",
-                            "SELECT zone, local_date, spec_id, foresight, interval_start_utc, charge_mw, discharge_mw, soc_mwh, "
+                            "SELECT market, zone, {currency} AS currency, local_date, spec_id, foresight, interval_start_utc, charge_mw, discharge_mw, soc_mwh, "
                             "price, settle_price FROM {t}", "derived_index", "local_date"),
     "forecast_vs_actual": ViewDef("forecast_vs_actual", "Live shadow forecasts per interval with the actual price once known (D8)",
                                   "gold.forecasts",
@@ -110,7 +130,11 @@ class Serving:
             tables = {f"{s}.{t}" for s, t in con.execute(
                 "SELECT table_schema, table_name FROM information_schema.tables WHERE table_catalog = 'lake'").fetchall()}
         con.execute("CREATE SCHEMA serving")
-        zones = "', '".join(ENTSOE_ZONES)
+        metadata = market_metadata()
+        zones = "', '".join(m['zone'].replace("'", "''") for m in metadata)
+        currency = "CASE " + " ".join(
+            "WHEN market = '" + m['market'].replace("'", "''") + "' THEN '" + m['currency'] + "'"
+            for m in metadata) + " END"
         self.available = {}
         for v in VIEWS.values():
             if v.table not in tables or ("{prices}" in v.sql and "silver.power_prices" not in tables):
@@ -119,7 +143,7 @@ class Serving:
             layer, name = v.table.split(".", 1)
             t = f"(SELECT * FROM lake.\"{layer}\".\"{name}\" WHERE zone IN ('{zones}'))"
             prices = f"(SELECT * FROM lake.\"silver\".\"power_prices\" WHERE zone IN ('{zones}'))"
-            con.execute(f"CREATE VIEW serving.{v.name} AS {v.sql.format(t=t, prices=prices)}")
+            con.execute(f"CREATE VIEW serving.{v.name} AS {v.sql.format(t=t, prices=prices, currency=currency)}")
             self.available[v.name] = con.execute(f"SELECT COUNT(DISTINCT zone) FROM serving.{v.name}").fetchone()[0]
         self.con = con
 

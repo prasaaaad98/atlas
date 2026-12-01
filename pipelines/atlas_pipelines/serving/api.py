@@ -3,6 +3,8 @@
 Why it exists: the dashboard (and a later product UI) calls these endpoints instead of reading the lake,
 so the publishing gate and view versions live in one place.
   GET /v1/views                          the views, their rights class, zones available, version
+  GET /v1/markets                        supported zones, native units, interval rules and capabilities
+  GET /v1/battery-report?zone=&month=     hash-checked current US monthly Markdown, internal only
   GET /v1/views/{view}?zone=&from=&to=&limit=&public=   rows (each with `publishable`); public=true -> 403
                                                         if any row is not publishable
   GET /v1/pipeline_health                Atlas assets with partition counts by status (ATLAS_URL)
@@ -16,10 +18,11 @@ from __future__ import annotations
 import json
 import os
 import urllib.request
+import urllib.error
 
 from fastapi import FastAPI, HTTPException, Query
 
-from atlas_pipelines.serving.views import SERVING_VERSION, NotPublishable, Serving
+from atlas_pipelines.serving.views import SERVING_VERSION, NotPublishable, Serving, market_metadata
 
 LOCALHOST = "127.0.0.1"
 
@@ -28,6 +31,33 @@ def create_app(lake_root: str, atlas_url: str | None = None) -> FastAPI:
     serving = Serving(lake_root)
     atlas = atlas_url or os.environ.get("ATLAS_URL", "http://127.0.0.1:8080")
     app = FastAPI(title="Atlas serving (internal)", version=SERVING_VERSION)
+
+    @app.get("/v1/markets")
+    def markets():
+        return {"version": SERVING_VERSION, "markets": market_metadata()}
+
+    @app.get("/v1/battery-report")
+    def battery_report(zone: str, month: str, public: bool = False):
+        from atlas_pipelines.serving.reports import read_report
+        if public:
+            raise HTTPException(403, 'battery reports are internal research')
+
+        def resolve(asset, partition):
+            try:
+                with urllib.request.urlopen(f'{atlas}/assets/{asset}/partitions/{partition}', timeout=10) as r:
+                    return json.loads(r.read()).get('current')
+            except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    return None
+                raise
+        try:
+            return read_report(lake_root, zone, month, resolve)
+        except FileNotFoundError as error:
+            raise HTTPException(404, str(error)) from None
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        except OSError as error:
+            raise HTTPException(503, f'report unavailable: {error}') from None
 
     @app.get("/v1/views")
     def views():

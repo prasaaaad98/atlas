@@ -77,6 +77,17 @@ def test_api_serves_rows_and_403_for_public_on_localhost(lake):
         time.sleep(0.05)
     try:
         base = f"http://127.0.0.1:{port}"
+        metadata = json.loads(urllib.request.urlopen(f"{base}/v1/markets", timeout=10).read())
+        us = {m['zone']: m for m in metadata['markets'] if m['native_index']}
+        assert set(us) == {'HB_NORTH', 'WESTERN_HUB'}
+        assert all(m['currency'] == 'USD' and not m['forecasts'] for m in us.values())
+        for query, code in [('zone=HB_NORTH&month=2026-11-01&public=true', 403),
+                            ('zone=OTHER&month=2026-11-01', 422),
+                            ('zone=HB_NORTH&month=2026-11-02', 422),
+                            ('zone=HB_NORTH&month=2026-11-01', 503)]:
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(f'{base}/v1/battery-report?{query}', timeout=10)
+            assert e.value.code == code
         body = json.loads(urllib.request.urlopen(f"{base}/v1/views/prices_daily?zone=ES", timeout=10).read())
         assert body["version"] == V.SERVING_VERSION and len(body["rows"]) == 1 and body["all_publishable"] is False
         with pytest.raises(urllib.error.HTTPError) as e:
