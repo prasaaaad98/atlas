@@ -18,11 +18,32 @@ from atlas_pipelines.sources.gridstatus.prices import contracts, day_bounds
 from atlas_pipelines.worker import AtlasClient, urllib_send
 
 
+def check_intervals(df, contract, day, specs=None):
+    start, end = day_bounds(day, contract['timezone'])
+    hours = int((end-start).total_seconds()/3600)
+    expected = [start + timedelta(hours=i) for i in range(hours)]
+    frames = [df] if specs is None else [df.filter(pl.col('spec_id') == spec) for spec in sorted(specs)]
+    for frame in frames:
+        if frame.sort('interval_start_utc')['interval_start_utc'].to_list() != expected:
+            raise ValueError('duplicate, missing or off-day interval')
+        if set(frame['interval_minutes']) != {60}:
+            raise ValueError('unexpected interval duration')
+        if 'interval_end_utc' in frame.columns:
+            if frame.sort('interval_start_utc')['interval_end_utc'].to_list() != [x+timedelta(hours=1) for x in expected]:
+                raise ValueError('wrong interval end')
+
+
+def check_lineage(df, price_hash):
+    if not price_hash or set(df['input_snapshot_ids']) != {price_hash}:
+        raise ValueError('simulation lineage differs from current price input')
+
+
 def audit(start, end, lake, client):
     errors, counts = [], {}
     specs = {s.spec_id for s in representative_specs()}
     for market, c in contracts().items():
         slug = market + '_' + c['zone'].lower()
+        price_hashes = {}
         for kind in ('power_prices', 'sim_daily', 'sim_dispatch'):
             asset = ('silver.' if kind == 'power_prices' else 'gold.') + kind + '__' + slug
             status, parts = client.call('GET', f'/assets/{asset}/partitions?limit=20000')
@@ -54,6 +75,13 @@ def audit(start, end, lake, client):
                         raise ValueError('wrong specs or foresight')
                     if kind == 'sim_daily' and set(df['solver_status']) != {'optimal'}:
                         raise ValueError('nonoptimal simulation')
+                    if kind == 'power_prices':
+                        check_intervals(df, c, day)
+                        price_hashes[day] = p['content_hash']
+                    elif kind == 'sim_dispatch':
+                        check_intervals(df, c, day, specs)
+                    else:
+                        check_lineage(df, price_hashes.get(day))
                     total += df.height
                 except (ValueError, OSError, KeyError, pl.exceptions.PolarsError) as error:
                     errors.append({'asset': asset, 'day': day.isoformat(), 'error': str(error)})
