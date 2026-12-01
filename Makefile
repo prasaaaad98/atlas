@@ -358,6 +358,13 @@ demo-d7:       ## read-only: rolling 48 h planning vs the daily 50% reset for ev
 serve:         ## D10: read-only serving API on 127.0.0.1:8090 (views over lake/catalog.duckdb; rebuild with make lake-catalog-atlas)
 	$(ATLAS) serve --port $(or $(PORT),8090)
 
+.PHONY: gridstatus-schedule gridstatus-live
+gridstatus-schedule: ## apply the approved US daily schedules; start worker separately
+	$(ATLAS) schedules apply config/schedules/gridstatus.yaml
+
+gridstatus-live: ## supervise one worker for US live daily DAGs (Atlas must be running)
+	bash scripts/gridstatus-live.sh
+
 lake-catalog-atlas: ## rebuild lake/catalog.duckdb from Atlas's current pointers (what the serving views read)
 	$(ATLAS) catalog --from-atlas
 
