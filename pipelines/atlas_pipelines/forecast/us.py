@@ -9,11 +9,12 @@ from pathlib import Path
 from atlas_pipelines.core.manifest import read_pointer
 import polars as pl
 from atlas_pipelines.core.hashing import sha256_file
-from atlas_pipelines.forecast.availability import Gate
+from atlas_pipelines.forecast.availability import Gate, load_rules
 from atlas_pipelines.forecast.features import build_frame
 from atlas_pipelines.forecast.lakeio import LakeReader
 from atlas_pipelines.sim.forecasters.base import map_to_day
 from atlas_pipelines.sources.calendar.build import build as calendar_build
+from atlas_pipelines.sources.gridstatus.prices import price_values_hash
 
 EXTRA_FEATURES=('demand_actual_d7_mw','generation_actual_d7_mw')
 
@@ -27,6 +28,14 @@ def eligible_actuals(frame, as_of, ba):
             .sort('fetched_at_utc').unique(keys,keep='last').sort('interval_start_utc'))
 
 
+def us_rules(zone, rules=None):
+    # Single source of rules: config/features/availability.yaml (us_hubs section).
+    section=(rules or load_rules()).get('us_hubs') or {}
+    if zone not in section.get('zones',[]):
+        raise ValueError(f'no US availability rules for {zone}')
+    return {'inputs':section['inputs']}
+
+
 class USReader(LakeReader):
     def __init__(self,lake,market,zone,eia_market,*,index=None,mode='history',resolve=None,observation_cutoff=None):
         super().__init__(lake,market,zone,index=index,mode=mode,resolve=resolve)
@@ -35,12 +44,7 @@ class USReader(LakeReader):
         self.eia=eia_market
         self.policy=market.raw['gridstatus']['forecasting']
         self.ba=self.policy['fundamentals_ba']
-        self.rules={'inputs':{
-            'calendar':{'status':'sourced','available_for':[zone],'rule':{'kind':'always'}},
-            'da_prices_own_zone':{'status':'assumed','available_for':[zone],'rule':{'kind':'published_day_before'}},
-            'load_forecast_da':{'status':'excluded','available_for':[],'rule':{'kind':'excluded'}},
-            'observed_prices':{'status':'measured','available_for':[zone],'rule':{'kind':'first_seen_before_as_of'}},
-            'lagged_fundamentals':{'status':'measured','available_for':[zone],'rule':{'kind':'first_seen_before_as_of'}}}}
+        self.rules=us_rules(zone)
         self.calendars={}
         self.feature_audit={}
 
@@ -63,23 +67,52 @@ class USReader(LakeReader):
             raise ValueError('price vintage not observed before run start')
         return df,digest
 
+    def _pointer(self,asset,key):
+        return self.resolve(asset,key) if self.resolve else (self.index or {}).get((asset,key)) or read_pointer(self.lake,asset,key)
+
+    def _bronze_time(self,uri,content_hash):
+        # Verify the exact raw response, not filesystem mtimes. Paths retain
+        # seconds only: round upward to avoid asserting an input was available
+        # earlier than its actual sub-second receipt time.
+        bits=Path(uri).parts
+        if len(bits)!=6 or bits[:2]!=('bronze','gridstatus') or not bits[4].startswith('fetched_at='):
+            raise ValueError('price source has no observed timestamp')
+        if sha256_file(Path(self.lake)/uri)!=content_hash:
+            raise ValueError('observed bronze hash mismatch')
+        return datetime.strptime(bits[4][11:],'%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)+timedelta(seconds=1)
+
     def price_observed_at(self,day,frame):
-        # Verify the exact raw response linked by silver, not filesystem mtimes.
+        """Earliest verified receipt of exactly these price values.
+
+        Starts from the raw response silver links to; a re-fetch with unchanged
+        values must not make the day look newer (a catch-up re-fetch during a
+        shadow run would otherwise turn known prices into a missed forecast).
+        Earlier receipts count only from the append-only live observations, only
+        with identical price values and a hash-verified raw response."""
         if frame['source_uri'].n_unique()!=1: raise ValueError('ambiguous price source')
         uri=frame['source_uri'][0]
         if uri in self._observation_cache: return self._observation_cache[uri]
         bits=Path(uri).parts
-        if len(bits)!=6 or bits[:2]!=('bronze','gridstatus') or not bits[4].startswith('fetched_at='):
-            raise ValueError('price source has no observed timestamp')
+        if len(bits)!=6: raise ValueError('price source has no observed timestamp')
         asset='bronze.gridstatus_'+bits[2]; key=bits[3].split('=',1)[1]
-        pointer=self.resolve(asset,key) if self.resolve else (self.index or {}).get((asset,key)) or read_pointer(self.lake,asset,key)
+        pointer=self._pointer(asset,key)
         if not pointer or pointer['uri']!=uri:
             raise ValueError('price vintage has no matching observed bronze pointer')
-        if sha256_file(Path(self.lake)/uri)!=pointer['content_hash']:
-            raise ValueError('observed bronze hash mismatch')
-        # Paths retain seconds only: round upward to avoid asserting an input
-        # was available earlier than its actual sub-second receipt time.
-        observed=datetime.strptime(bits[4][11:],'%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)+timedelta(seconds=1)
+        observed=self._bronze_time(uri,pointer['content_hash'])
+        # Live raw responses are one per day, so the per-uri cache stays exact;
+        # monthly history responses have no observations table to consult.
+        live=bits[2].startswith('live_day_ahead__')
+        obs_ptr=live and self._pointer(f'gold.price_observations__{self.market.id}_{self.zone.lower()}',str(day))
+        if obs_ptr:
+            path=Path(self.lake)/obs_ptr['uri']
+            if sha256_file(path)!=obs_ptr['content_hash']: raise ValueError('price observations hash mismatch')
+            rows=pl.read_parquet(path)
+            if {'prices_hash','source_uri'}<=set(rows.columns):
+                same=rows.filter(pl.col('prices_hash')==price_values_hash(frame)).sort('observed_at')
+                for row in same.iter_rows(named=True):
+                    earlier=self._bronze_time(row['source_uri'],row['source_hash'])
+                    observed=min(observed,earlier)
+                    break
         self._observation_cache[uri]=observed
         return observed
 

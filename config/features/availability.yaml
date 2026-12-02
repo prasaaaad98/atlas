@@ -84,10 +84,46 @@ inputs:
     status: excluded          # optional in v1, not ingested yet
     available_for: []
 
+# US hub research (ERCOT HB_NORTH, PJM WESTERN_HUB; forecast/us.py USReader, feature set us-fs-1).
+# Same Gate semantics as above; as_of = each hub's registry products.DAM.gate_closure_local on D-1.
+# Live runs additionally require every price vintage to be observed (hash-checked bronze fetched_at)
+# before the run started.
+us_hubs:
+  zones: [HB_NORTH, WESTERN_HUB]
+  inputs:
+    calendar:
+      source: registry        # silver.calendar of the fundamentals balancing authority, relabelled to the hub
+      rule: {kind: always}
+      status: sourced
+      available_for: [HB_NORTH, WESTERN_HUB]
+    da_prices_own_zone:
+      source: gridstatus
+      rule: {kind: published_day_before}
+      basis: "Operators publish D-1 day-ahead results on D-2 (registry operations.publication_source). Hosted historical vintages were not recorded, so history assumes this rule; live runs use observed_prices."
+      status: assumed
+      available_for: [HB_NORTH, WESTERN_HUB]
+    load_forecast_da:
+      source: none
+      rule: {kind: excluded}
+      status: excluded        # no hub-level load forecast with recorded vintages yet
+      available_for: []
+    observed_prices:
+      source: gridstatus      # live: bronze fetched_at (+1 s rounding) of the exact response silver links to
+      rule: {kind: first_seen_before_as_of}
+      status: measured
+      available_for: [HB_NORTH, WESTERN_HUB]
+    lagged_fundamentals:
+      source: eia             # D-7 EIA demand/generation actuals, only rows fetched at or before as_of
+      rule: {kind: first_seen_before_as_of}
+      status: measured
+      available_for: [HB_NORTH, WESTERN_HUB]
+
 # Rights per feature source (PHASE_D_PLAN.md §3, §14). The serving layer's publishing gate refuses
 # public output from any model that used a source with commercial_use: false.
 feature_sources:
   entsoe: {commercial_use: unknown, note: "internal research only until the owner checks ENTSO-E and exchange terms (Phase C publishing gate)"}
   openmeteo_single_runs: {commercial_use: false, note: "free API is non-commercial only (open-meteo.com/en/terms); paid plan or self-hosting before any sale (owner Q7)"}
   registry: {commercial_use: true}
+  gridstatus: {commercial_use: unknown, research_use: true, note: "owner confirmed 2026-12-02 that the hosted API terms cover internal research use; redistribution of prices or derived outputs not cleared"}
+  eia: {commercial_use: true, note: "U.S. EIA data are public domain; attribution 'Source: U.S. Energy Information Administration'"}
   derived: {commercial_use: inherit}

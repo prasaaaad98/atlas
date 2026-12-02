@@ -5,6 +5,7 @@ Market identity and provider fields come from the versioned source contract.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from datetime import date, datetime, time, timedelta, timezone
@@ -24,6 +25,14 @@ def contracts() -> dict:
         result[name] = {**raw['gridstatus'], 'zone': raw['zones'][0], 'timezone': raw['timezone'],
                         'currency': raw['currency'], 'canonical_market': raw['products']['DAM']['canonical_market']}
     return result
+
+
+def price_values_hash(df: pl.DataFrame) -> str:
+    """Content identity of a day's prices (interval start + exact float), independent of
+    which raw response carried them. Lets a re-fetch with unchanged values keep the
+    first receipt time, while any revised value counts from its own receipt."""
+    lines = sorted(f'{t.isoformat()}|{float(p)!r}' for t, p in zip(df['interval_start_utc'], df['price']))
+    return 'sha256:' + hashlib.sha256('\n'.join(lines).encode()).hexdigest()
 
 
 def day_bounds(day: date, tz: str) -> tuple[datetime, datetime]:

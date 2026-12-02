@@ -1,6 +1,7 @@
 """Prospective US shadow runs: observed-before-start inputs, immutable forecasts.
 
-Atlas calls these local-compute tasks. Late starts/finishes block; scoring reuses
+Atlas calls these local-compute tasks under a gate-closure deadline (late_policy
+cancel). Late starts/finishes also block in-task; scoring reuses
 the battery harness. Historical training vintages remain explicitly research.
 """
 import json
@@ -68,12 +69,22 @@ def forecast_task(market,eia,*,now=lambda:datetime.now(timezone.utc)):
                 _write_gold(ctx,evidence,'us_shadow_evidence__'+market.id+'_'+zone.lower(),'us-shadow-evidence-1','us-shadow-1')],checks
     return TaskDef('forecast_'+market.id,run,asset_outputs=('gold.'+out,'gold.us_shadow_evidence__'+market.id+'_'+zone.lower()),max_attempts=1)
 
+def gate_deadline(market):
+    """Atlas deadline at D-1 gate closure (registry gate_closure_local), as an
+    offset from the local partition start. Exact on DST days because US clock
+    changes happen at 02:00 local, never between D-1 gate closure and D 00:00.
+    late_policy cancel: a run that cannot start before the gate is cancelled and
+    recorded as a deadline miss; the in-task gate checks stay authoritative."""
+    hh,mm=map(int,market.product('DAM').gate_closure_local.split(':'))
+    return {'relative_to':'partition_start','offset_minutes':-(24*60-(hh*60+mm)),'late_policy':'cancel'}
+
 def us_shadow_pipelines(registry):
     out=[]
     for key in ('ercot','pjm'):
         if key not in registry or 'us_ba' not in registry: continue
         m=registry[key]; z=m.zones[0]; hh,mm=map(int,m.product('DAM').gate_closure_local.split(':'))
         out.append(Pipeline('shadow_'+key+'_daily',m.timezone,(forecast_task(m,registry['us_ba']),),
+                    deadline=gate_deadline(m),
                     freshness={f'gold.forecasts__{key}_{z.lower()}':{'deadline_cron':f'{mm} {hh} * * *','tz':m.timezone,
                                'expected_partition_offset':1,'severity':'page'}},
                     description='Prospective US research forecasts; late runs block, no backfill'))

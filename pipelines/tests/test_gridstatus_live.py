@@ -1,6 +1,6 @@
 """Daily operations use real hosted responses and offline failure mutations."""
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 import polars as pl
@@ -13,7 +13,8 @@ from atlas_pipelines.sources.gridstatus.prices import contracts
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def setup(tmp_path, monkeypatch, fault=None, day=date(2026,11,23)):
+def setup(tmp_path, monkeypatch, fault=None, day=date(2026,11,23), now=datetime(2026,11,22,22,tzinfo=timezone.utc),
+          pointers=None, price_shift=0.0):
     c = contracts()['ercot']
     c['operations'] = {**c['operations'], 'start': '2026-11-01'}
     path = ROOT/'local_only/gridstatus/20261130T140941Z'/f'datasets__{c["dataset"]}__query.json'
@@ -25,6 +26,8 @@ def setup(tmp_path, monkeypatch, fault=None, day=date(2026,11,23)):
     assert len(rows) == expected
     if fault == 'missing': rows.pop()
     if fault == 'identity': rows[0]['location'] = 'WRONG'
+    if price_shift:   # offline mutation of a real response: a revised value on re-fetch
+        rows[0] = {**rows[0], c['price_column']: rows[0][c['price_column']] + price_shift}
     body = json.dumps({'meta': {'hasNextPage': fault == 'pagination'}, 'data': rows}).encode()
     status = 429 if fault == 'rate' else 200
     response = FetchResult(status, body, {}, 'succeeded', None, 'https://api.gridstatus.io/fixture', 90)
@@ -32,9 +35,10 @@ def setup(tmp_path, monkeypatch, fault=None, day=date(2026,11,23)):
         assert bound == expected+1 and params['limit'] == bound
         return response
     monkeypatch.setattr(live.client, 'fetch', fetch)
-    ctx = SimpleNamespace(lake_root=str(tmp_path), partition_key=str(day), attempt_id='test',
-                          pipeline='test', task='fetch_ercot')
-    task = live.fetch_task('ercot', c, now=lambda: datetime(2026,11,22,22,tzinfo=timezone.utc))
+    pointers = {} if pointers is None else pointers
+    ctx = SimpleNamespace(lake_root=str(tmp_path), partition_key=str(day), attempt_id='test-'+now.strftime('%Y%m%dT%H%M%S'),
+                          pipeline='test', task='fetch_ercot', resolve_input=lambda a,k: pointers.get((a,k)))
+    task = live.fetch_task('ercot', c, now=lambda: now)
     return task,ctx,c
 
 
@@ -84,3 +88,58 @@ def test_frozen_history_cannot_be_overwritten(tmp_path,monkeypatch):
     task,ctx,c = setup(tmp_path,monkeypatch)
     c['operations']['start'] = '2026-11-30'
     with pytest.raises(ValueError, match='live'): task.fn(ctx)
+
+
+def run_and_publish(tmp_path, monkeypatch, pointers, now, price_shift=0.0):
+    task,ctx,c = setup(tmp_path,monkeypatch,now=now,pointers=pointers,price_shift=price_shift)
+    mats,checks = task.fn(ctx)
+    assert all(x.passed for x in checks if x.severity == 'blocking')
+    for m in mats: pointers[m.asset_key,m.partition_key] = {'uri':m.uri,'content_hash':m.content_hash}
+    return c
+
+
+def us_reader(tmp_path, pointers):
+    from atlas_pipelines.core.markets import load_registry
+    from atlas_pipelines.forecast.us import USReader
+    reg = load_registry(ROOT/'config/markets')
+    return USReader(str(tmp_path),reg['ercot'],'HB_NORTH',reg['us_ba'],resolve=lambda a,k: pointers.get((a,k)))
+
+
+def test_refetch_keeps_first_receipt_for_unchanged_prices(tmp_path, monkeypatch):
+    # Failure scenario: a catch-up re-fetch lands just before a shadow run reads
+    # the day. Unchanged values must keep their first receipt time, otherwise the
+    # forecast is refused as "observed after start".
+    pointers = {}
+    first, later = datetime(2026,11,22,22,tzinfo=timezone.utc), datetime(2026,11,24,22,tzinfo=timezone.utc)
+    run_and_publish(tmp_path,monkeypatch,pointers,first)
+    run_and_publish(tmp_path,monkeypatch,pointers,later)
+    key = ('gold.price_observations__ercot_hb_north','2026-11-23')
+    obs = pl.read_parquet(tmp_path/pointers[key]['uri'])
+    assert obs['observed_at'].to_list() == [first, later] and obs['prices_hash'].n_unique() == 1
+    r = us_reader(tmp_path,pointers)
+    frame = pl.read_parquet(tmp_path/pointers['silver.power_prices__ercot_hb_north','2026-11-23']['uri'])
+    assert r.price_observed_at(date(2026,11,23),frame) == first.replace(microsecond=0)+timedelta(seconds=1)
+
+
+def test_revised_prices_count_from_their_own_receipt(tmp_path, monkeypatch):
+    pointers = {}
+    first, later = datetime(2026,11,22,22,tzinfo=timezone.utc), datetime(2026,11,24,22,tzinfo=timezone.utc)
+    run_and_publish(tmp_path,monkeypatch,pointers,first)
+    run_and_publish(tmp_path,monkeypatch,pointers,later,price_shift=1.0)
+    r = us_reader(tmp_path,pointers)
+    frame = pl.read_parquet(tmp_path/pointers['silver.power_prices__ercot_hb_north','2026-11-23']['uri'])
+    assert r.price_observed_at(date(2026,11,23),frame) == later+timedelta(seconds=1)
+
+
+def test_tampered_observations_block_reader_and_refetch(tmp_path, monkeypatch):
+    pointers = {}
+    run_and_publish(tmp_path,monkeypatch,pointers,datetime(2026,11,22,22,tzinfo=timezone.utc))
+    key = ('gold.price_observations__ercot_hb_north','2026-11-23')
+    pointers[key] = {**pointers[key],'content_hash':'sha256:bad'}
+    r = us_reader(tmp_path,pointers)
+    frame = pl.read_parquet(tmp_path/pointers['silver.power_prices__ercot_hb_north','2026-11-23']['uri'])
+    with pytest.raises(ValueError,match='observations hash'): r.price_observed_at(date(2026,11,23),frame)
+    task,ctx,_ = setup(tmp_path,monkeypatch,now=datetime(2026,11,24,22,tzinfo=timezone.utc),pointers=pointers)
+    mats,checks = task.fn(ctx)
+    assert any(x.check_name == 'observations_hash_matches' and not x.passed for x in checks)
+    assert not any(m.asset_key.startswith(('silver.','gold.')) for m in mats)

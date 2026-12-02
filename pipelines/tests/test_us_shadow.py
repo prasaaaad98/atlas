@@ -74,3 +74,20 @@ def test_finish_after_gate_cannot_publish(monkeypatch,tmp_path):
     ctx=TaskContext('test','test',str(day),'','','test',None,str(tmp_path),lambda _:True)
     mats,checks=task.fn(ctx)
     assert not mats and any(c.check_name=='before_gate_closure' and not c.passed for c in checks)
+
+
+def test_atlas_deadline_matches_gate_closure_including_dst_days():
+    # The engine-side deadline must equal the in-task gate (as_of_for) so a run
+    # queued past gate closure is cancelled by Atlas, not just refused on start.
+    from zoneinfo import ZoneInfo
+    from atlas_pipelines.defs.us_shadow import us_shadow_pipelines
+    from atlas_pipelines.forecast.availability import as_of_for
+    reg=load_registry(ROOT/'config/markets')
+    pipes={p.name:p for p in us_shadow_pipelines(reg)}
+    for key in ('ercot','pjm'):
+        m=reg[key]; rule=pipes[f'shadow_{key}_daily'].deadline
+        assert rule['relative_to']=='partition_start' and rule['late_policy']=='cancel'
+        assert pipes[f'shadow_score_{key}_daily'].deadline is None
+        for day in (date(2026,12,3),date(2026,3,8),date(2026,3,9),date(2026,11,1),date(2026,11,2)):
+            start=datetime.combine(day,datetime.min.time(),ZoneInfo(m.timezone)).astimezone(timezone.utc)  # Atlas: absolute UTC minutes
+            assert start+timedelta(minutes=rule['offset_minutes'])==as_of_for(m,day),(key,day)

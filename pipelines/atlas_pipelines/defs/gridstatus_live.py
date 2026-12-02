@@ -3,6 +3,8 @@
 Only complete days advance silver. Retries preserve raw evidence and consume
 the shared request quota. Live spreads never collide with historical months.
 Observation timestamps are receipt times, not claims of first publication.
+Observations are append-only per day: a re-fetch adds a row and never replaces the
+first receipt, so readers can find when the current price values were first seen.
 """
 import json
 from dataclasses import replace
@@ -17,7 +19,7 @@ from atlas_pipelines.defs.eia import _write_gold
 from atlas_pipelines.defs.gridstatus_prices import sim_task, write_silver
 from atlas_pipelines.sources.adapter import write_bronze
 from atlas_pipelines.sources.gridstatus import client
-from atlas_pipelines.sources.gridstatus.prices import contracts, day_bounds, parse_day
+from atlas_pipelines.sources.gridstatus.prices import contracts, day_bounds, parse_day, price_values_hash
 from atlas_pipelines.sim import spreads
 
 VERSION = 'gridstatus-live-1'
@@ -64,12 +66,21 @@ def fetch_task(name, c, now=lambda: datetime.now(timezone.utc)):
                                    ZoneInfo(c['timezone'])).astimezone(timezone.utc)
         observation = pl.DataFrame(dict(market=[c['canonical_market']],zone=[c['zone']],local_date=[day],
                                nominal_publication_at=[nominal],observed_at=[observed],rows=[prices.height],
-                               observation_kind=['complete_response_received'],source_hash=[bronze.materialization.content_hash]))
+                               observation_kind=['complete_response_received'],source_hash=[bronze.materialization.content_hash],
+                               source_uri=[bronze.materialization.uri],prices_hash=[price_values_hash(prices)]))
+        previous = ctx.resolve_input('gold.price_observations__'+slug,ctx.partition_key)
+        if previous:
+            path = absolute_path(ctx.lake_root,previous['uri'])
+            if sha256_file(path) != previous['content_hash']:
+                return mats,checks+[CheckResult('observations_hash_matches','blocking',False,{'uri':previous['uri']})]
+            # Older rows may predate source_uri/prices_hash: kept, but never used as evidence.
+            observation = pl.concat([pl.read_parquet(path),observation],how='diagonal_relaxed').sort('observed_at')
         mats += [write_silver(ctx,prices,'power_prices__'+slug,'date'),
-                 _write_gold(ctx,observation,'price_observations__'+slug,'price-observation-1',VERSION)]
+                 _write_gold(ctx,observation,'price_observations__'+slug,'price-observation-2',VERSION)]
         return mats,checks+[CheckResult('complete_price_day','blocking',True,{'rows':prices.height}),
                            CheckResult('publication_observed','warn',True,{'observed_at':observed.isoformat(),
-                                       'nominal_publication_at':nominal.isoformat(),'hosted_publication_time_known':False})]
+                                       'nominal_publication_at':nominal.isoformat(),'hosted_publication_time_known':False,
+                                       'observations':observation.height})]
     return TaskDef('fetch_'+name,run,asset_outputs=('bronze.gridstatus_live_day_ahead__'+slug,
                    'silver.power_prices__'+slug,'gold.price_observations__'+slug),limit_key='gridstatus',
                    max_attempts=ops['max_attempts'],retry={'initial_interval_seconds':ops['retry_seconds'],

@@ -74,3 +74,34 @@ def test_us_fundamentals_scope_and_model_features():
     if r.prices(day) is None: pytest.skip('real prices absent')
     ff=r.features(day)
     assert matrix(ff.frame,FEATURES+EXTRA_FEATURES).shape==(24,len(FEATURES)+2)
+
+
+def test_us_rules_come_from_availability_config():
+    # One source of rules: the YAML must reproduce the semantics USReader used
+    # inline before, and both hubs must be covered.
+    from atlas_pipelines.forecast.availability import load_rules
+    from atlas_pipelines.forecast.us import us_rules
+    for zone in ('HB_NORTH','WESTERN_HUB'):
+        inputs=us_rules(zone)['inputs']
+        got={k:(v['status'],v['rule']['kind'],zone in v['available_for']) for k,v in inputs.items()}
+        assert got=={'calendar':('sourced','always',True),
+                     'da_prices_own_zone':('assumed','published_day_before',True),
+                     'load_forecast_da':('excluded','excluded',False),
+                     'observed_prices':('measured','first_seen_before_as_of',True),
+                     'lagged_fundamentals':('measured','first_seen_before_as_of',True)}
+    sources=load_rules()['feature_sources']
+    assert sources['gridstatus']['commercial_use']=='unknown' and sources['eia']['commercial_use'] is True
+    with pytest.raises(ValueError):us_rules('DE_LU')
+
+
+def test_config_exclusion_reaches_the_us_gate():
+    # Failure test: excluding an input in config must stop the Gate, i.e. the
+    # reader really uses the config rather than a private copy.
+    from copy import deepcopy
+    from atlas_pipelines.forecast.availability import Gate, Unavailable, load_rules
+    from atlas_pipelines.forecast.us import us_rules
+    raw=deepcopy(load_rules()); raw['us_hubs']['inputs']['lagged_fundamentals']['status']='excluded'
+    m=load_registry(Path(__file__).resolve().parents[2]/'config/markets')['ercot']
+    gate=Gate(us_rules('HB_NORTH',raw),m,'HB_NORTH',date(2026,12,3),'live')
+    with pytest.raises(Unavailable):
+        gate.check('lagged_fundamentals',date(2026,11,26),'x',fetched_at=datetime(2026,11,27,tzinfo=timezone.utc))
