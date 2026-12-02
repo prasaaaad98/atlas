@@ -1,0 +1,166 @@
+"""Atlas wrapper for LT benchmark runs: export a solved PyPSA-Eur network, then validate it (LT-E1).
+
+Why: the solve itself runs in the isolated PyPSA-Eur environment (heavy, owner-launched); Atlas
+records what came out of it and checks it against observed prices, with lineage and checks.
+Who calls it: defs/__init__.py registration; triggered by hand (`submit`) after a solve ends.
+
+Tasks (one pipeline per run in config/lt/benchmark.yaml; partition = first UTC day):
+  export   subprocess to scripts/lt_export_network.py in the PyPSA env; the raw export (CSV+JSON)
+           is kept immutable under bronze; silver model prices are written only if the solve is
+           complete: expected hour count, every price finite, no load shedding.
+  compare  hash-checked model prices + observed silver prices -> gold hourly metrics and daily
+           spreads/battery margins (atlas_pipelines.lt.compare). Research diagnostics only.
+Invariant: nothing is filled or clipped; a failed check blocks the pointer from moving.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import polars as pl
+import yaml
+
+from atlas_pipelines.core.config import REPO_ROOT
+from atlas_pipelines.core.hashing import sha256_file
+from atlas_pipelines.core.lake import absolute_path, attempt_dir, bronze_dir, relative_uri, write_parquet_atomic
+from atlas_pipelines.core.pipeline import Pipeline, TaskDef
+from atlas_pipelines.core.task import CheckResult, Materialization
+from atlas_pipelines.defs.sim_entsoe import representative_specs
+from atlas_pipelines.lt import compare
+
+VERSION = "lt-benchmark-1"
+TZ = "Europe/Brussels"     # local day of the ENTSO-E zones being validated (market registry)
+
+
+def load_runs(path: Path | None = None) -> dict:
+    raw = yaml.safe_load((path or REPO_ROOT / "config/lt/benchmark.yaml").read_text(encoding="utf-8"))
+    if raw.get("version") != 1:
+        raise ValueError("config/lt/benchmark.yaml: version 1 required")
+    return raw["runs"]
+
+
+def pypsa_python() -> Path:
+    work = yaml.safe_load((REPO_ROOT / "config/lt/preparation.yaml").read_text(encoding="utf-8"))["work_dir"]
+    return REPO_ROOT / work / "pypsa-eur/.pixi/envs/default/python.exe"
+
+
+def _env(python: Path) -> dict:
+    # Same scoping as local_only/lt/runs/run-pypsa.ps1 (conda activation is not run).
+    prefix = python.parent
+    env = dict(os.environ, PYTHONNOUSERSITE="1", CONDA_PREFIX=str(prefix),
+               GDAL_DATA=str(prefix / "Library/share/gdal"), PROJ_DATA=str(prefix / "Library/share/proj"),
+               GDAL_DRIVER_PATH=str(prefix / "Library/lib/gdalplugins"))
+    env["PATH"] = os.pathsep.join([str(prefix), str(prefix / "Library/bin"), env.get("PATH", "")])
+    return env
+
+
+def slug(run: str) -> str:
+    return run.replace("-", "_")
+
+
+def export_task(run: str, cfg: dict, *, exporter=None) -> TaskDef:
+    s = slug(run)
+    raw_asset, model_asset = f"bronze.lt_pypsa_export__{s}", f"silver.lt_model_prices__{s}"
+
+    def default_exporter(network: Path, out: Path) -> None:
+        python = pypsa_python()
+        subprocess.run([str(python), "-I", str(REPO_ROOT / "scripts/lt_export_network.py"), str(network), str(out)],
+                       check=True, env=_env(python), capture_output=True, timeout=3600)
+
+    def run_fn(ctx):
+        network = REPO_ROOT / cfg["network"]
+        if not network.is_file():
+            return [], [CheckResult("network_present", "blocking", False, {"network": cfg["network"]})]
+        # Raw export is bronze: immutable, keyed by creation time, never overwritten.
+        out = bronze_dir(ctx.lake_root, "lt_pypsa", f"export__{s}", "date", ctx.partition_key, datetime.now(timezone.utc))
+        (exporter or default_exporter)(network, out)
+        prices_path, summary_path = out / "prices.csv", out / "summary.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        mats = [Materialization(raw_asset, ctx.partition_key, relative_uri(ctx.lake_root, summary_path), 1,
+                                sha256_file(summary_path), "lt-export-1", VERSION)]
+        first = datetime.fromisoformat(cfg["first_utc"].replace("Z", "+00:00"))
+        checks = [
+            CheckResult("snapshot_count", "blocking", summary["snapshots"] == cfg["hours"],
+                        {"snapshots": summary["snapshots"], "expected": cfg["hours"]}),
+            CheckResult("first_snapshot", "blocking",
+                        datetime.fromisoformat(summary["first_snapshot"]).replace(tzinfo=timezone.utc) == first,
+                        {"first": summary["first_snapshot"]}),
+            CheckResult("prices_finite", "blocking", summary["non_finite_prices"] == 0,
+                        {"non_finite": summary["non_finite_prices"], "cells": summary["price_cells"]}),
+            CheckResult("no_load_shedding", "blocking", summary["load_shed_mwh"] == 0,
+                        {"load_shed_mwh": summary["load_shed_mwh"]}),
+            CheckResult("network_hash_recorded", "warn", bool(summary.get("sha256")), {"sha256": summary.get("sha256")}),
+        ]
+        if not all(c.passed for c in checks if c.severity == "blocking"):
+            return mats, checks
+        rows = list(csv.DictReader(io.StringIO(prices_path.read_text(encoding="utf-8"))))
+        df = compare.parse_export(rows).with_columns(pl.lit(run).alias("run"), pl.lit(summary["sha256"]).alias("network_sha256"))
+        target = attempt_dir(ctx.lake_root, "silver", f"lt_model_prices__{s}", "date", ctx.partition_key, ctx.attempt_id) / "part-0.parquet"
+        write_parquet_atomic(df, target)
+        mats.append(Materialization(model_asset, ctx.partition_key, relative_uri(ctx.lake_root, target), df.height,
+                                    sha256_file(target), "lt-model-prices-1", VERSION))
+        return mats, checks
+
+    return TaskDef("export", run_fn, asset_outputs=(raw_asset, model_asset))
+
+
+def compare_task(run: str, cfg: dict) -> TaskDef:
+    s = slug(run)
+    outputs = (f"gold.lt_validation_hourly__{s}", f"gold.lt_validation_daily__{s}")
+
+    def read(ctx, asset: str, key: str) -> tuple[pl.DataFrame, str]:
+        p = ctx.resolve_input(asset, key)
+        if not p:
+            raise ValueError(f"missing {asset} {key}")
+        path = absolute_path(ctx.lake_root, p["uri"])
+        if sha256_file(path) != p["content_hash"]:
+            raise ValueError(f"hash mismatch {asset} {key}")
+        return pl.read_parquet(path), p["content_hash"]
+
+    def run_fn(ctx):
+        first = datetime.fromisoformat(cfg["first_utc"].replace("Z", "+00:00"))
+        last = first + timedelta(hours=cfg["hours"] - 1)
+        try:
+            model, model_hash = read(ctx, f"silver.lt_model_prices__{s}", ctx.partition_key)
+            hourly, daily, checks, ids = [], [], [], [model_hash]
+            for zone, z in cfg["zones"].items():
+                frames, day = [], (first - timedelta(days=1)).date()
+                while day <= (last + timedelta(days=1)).date():
+                    df, h = read(ctx, f"silver.power_prices__entsoe_{zone.lower()}", day.isoformat())
+                    frames.append(df)
+                    ids.append(h)
+                    day += timedelta(days=1)
+                joined, cks = compare.join_zone(model, pl.concat(frames), zone, z["bus"], first, cfg["hours"])
+                checks += cks
+                if joined.is_empty():
+                    continue
+                hourly.append({"zone": zone, "bus": z["bus"], **compare.hourly_metrics(joined)})
+                d, dck = compare.daily_rows(joined, compare.complete_days(joined, TZ), representative_specs(), ids[:1])
+                checks += dck
+                daily.append(d)
+        except ValueError as error:
+            return [], [CheckResult("inputs_valid", "blocking", False, {"error": str(error)})]
+        if not all(c.passed for c in checks if c.severity == "blocking"):
+            return [], checks
+        mats = []
+        for asset, frame in zip(outputs, (pl.DataFrame(hourly), pl.concat(daily))):
+            frame = frame.with_columns(pl.lit(run).alias("run"), pl.lit(VERSION).alias("method_version"))
+            target = attempt_dir(ctx.lake_root, "gold", asset.split(".", 1)[1], "date", ctx.partition_key, ctx.attempt_id) / "part-0.parquet"
+            write_parquet_atomic(frame, target)
+            mats.append(Materialization(asset, ctx.partition_key, relative_uri(ctx.lake_root, target), frame.height,
+                                        sha256_file(target), "lt-validation-1", VERSION))
+        return mats, checks
+
+    return TaskDef("compare", run_fn, deps=("export",), asset_outputs=outputs)
+
+
+def lt_benchmark_pipelines() -> list[Pipeline]:
+    return [Pipeline(f"lt_benchmark_{slug(run)}", "UTC", (export_task(run, cfg), compare_task(run, cfg)),
+                     description="LT benchmark: export a solved PyPSA-Eur network and validate it against observed prices")
+            for run, cfg in load_runs().items()]

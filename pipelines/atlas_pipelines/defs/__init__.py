@@ -29,6 +29,7 @@ from atlas_pipelines.defs.gridstatus_analytics import analytics_pipelines
 from atlas_pipelines.defs.gridstatus_live import live_pipelines
 from atlas_pipelines.defs.us_fundamentals import us_fundamental_pipelines
 from atlas_pipelines.defs.us_shadow import us_shadow_pipelines
+from atlas_pipelines.defs.lt_benchmark import lt_benchmark_pipelines
 
 
 def build_pipelines(registry: dict[str, Market]) -> dict[str, Pipeline]:
@@ -38,6 +39,7 @@ def build_pipelines(registry: dict[str, Market]) -> dict[str, Pipeline]:
     pipelines += live_pipelines()
     pipelines += us_fundamental_pipelines(registry)
     pipelines += us_shadow_pipelines(registry)
+    pipelines += lt_benchmark_pipelines()
     by_name = {p.name: p for p in pipelines}
     if len(by_name) != len(pipelines):
         raise ValueError("duplicate pipeline names")

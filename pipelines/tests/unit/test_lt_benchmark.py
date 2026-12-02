@@ -1,0 +1,109 @@
+"""Atlas LT benchmark wrapper on real artefacts (local-only; skipped when absent).
+
+Export: the real exporter output of the frozen E1 smoke network (local_only/lt/fixtures/e1-smoke).
+Compare: real stored DE_LU prices; the "model" is Spain's real prices relabelled as bus DE00
+(plumbing test, not a model claim). Failure tests: missing network, wrong snapshot count
+(raw export kept, no silver), changed observed file (hash mismatch blocks).
+"""
+
+import shutil
+from datetime import date, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import polars as pl
+import pytest
+
+from atlas_pipelines.core.hashing import sha256_file
+from atlas_pipelines.core.lake import absolute_path
+from atlas_pipelines.defs import lt_benchmark as B
+from conftest import REPO
+
+SMOKE = REPO / "local_only/lt/fixtures/e1-smoke"
+LAKE = REPO / "lake"
+
+
+def ctx(tmp_path, key, pointers):
+    return SimpleNamespace(lake_root=str(tmp_path), partition_key=key, attempt_id="t1",
+                           resolve_input=lambda a, k: pointers.get((a, k)))
+
+
+def smoke_cfg(**over):
+    return {"network": "local_only/lt/fixtures/e1-smoke/solved_2050.nc", "first_utc": "2013-03-01T00:00:00Z",
+            "hours": 7, "zones": {}, **over}
+
+
+def copy_export(network, out):
+    if not (SMOKE / "export/prices.csv").exists():
+        pytest.skip("E1 smoke export is local-only")
+    shutil.copytree(SMOKE / "export", out)
+
+
+def test_missing_network_blocks(tmp_path):
+    mats, checks = B.export_task("x", smoke_cfg(network="local_only/lt/none.nc")).fn(ctx(tmp_path, "2013-03-01", {}))
+    assert mats == [] and not checks[0].passed and checks[0].check_name == "network_present"
+
+
+def test_real_export_becomes_model_prices(tmp_path):
+    if not (SMOKE / "solved_2050.nc").exists():
+        pytest.skip("E1 smoke network is local-only")
+    mats, checks = B.export_task("smoke", smoke_cfg(), exporter=copy_export).fn(ctx(tmp_path, "2013-03-01", {}))
+    assert all(c.passed for c in checks)
+    assert [m.asset_key for m in mats] == ["bronze.lt_pypsa_export__smoke", "silver.lt_model_prices__smoke"]
+    df = pl.read_parquet(absolute_path(str(tmp_path), mats[1].uri))
+    assert df.height == 35 and df["price"].null_count() == 0 and set(df["run"]) == {"smoke"}
+
+
+def test_wrong_snapshot_count_keeps_raw_but_writes_no_silver(tmp_path):
+    if not (SMOKE / "solved_2050.nc").exists():
+        pytest.skip("E1 smoke network is local-only")
+    mats, checks = B.export_task("smoke", smoke_cfg(hours=168), exporter=copy_export).fn(ctx(tmp_path, "2013-03-01", {}))
+    assert [m.asset_key for m in mats] == ["bronze.lt_pypsa_export__smoke"]
+    assert not {c.check_name: c.passed for c in checks}["snapshot_count"]
+
+
+def put(tmp_path, asset, key, src: Path):
+    dest = tmp_path / "silver" / asset.split(".", 1)[1] / f"date={key}" / "attempt=t0" / "part-0.parquet"
+    dest.parent.mkdir(parents=True)
+    shutil.copy(src, dest)
+    return {"uri": dest.relative_to(tmp_path).as_posix(), "content_hash": sha256_file(dest)}
+
+
+def real_price_file(zone, key):
+    files = sorted((LAKE / f"silver/power_prices__entsoe_{zone}/date={key}").glob("attempt=*/part-0.parquet"))
+    if len(files) != 1:
+        pytest.skip("real ENTSO-E prices are local-only")
+    return files[0]
+
+
+@pytest.fixture
+def week(tmp_path):
+    pointers, es = {}, []
+    for i in range(9):
+        key = (date(2023, 1, 15) + timedelta(days=i)).isoformat()
+        pointers["silver.power_prices__entsoe_de_lu", key] = put(tmp_path, "silver.power_prices__entsoe_de_lu", key,
+                                                                  real_price_file("de_lu", key))
+        es.append(pl.read_parquet(real_price_file("es", key)))
+    model = pl.concat(es).select("interval_start_utc", pl.lit("DE00").alias("bus"), "price")
+    path = tmp_path / "model.parquet"
+    model.write_parquet(path)
+    pointers["silver.lt_model_prices__w", "2023-01-16"] = put(tmp_path, "silver.lt_model_prices__w", "2023-01-16", path)
+    return pointers
+
+
+def test_compare_writes_validation_on_real_prices(tmp_path, week):
+    cfg = {"first_utc": "2023-01-16T00:00:00Z", "hours": 168, "zones": {"DE_LU": {"bus": "DE00"}}}
+    mats, checks = B.compare_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", week))
+    assert all(c.passed for c in checks if c.severity == "blocking")
+    hourly = pl.read_parquet(absolute_path(str(tmp_path), mats[0].uri))
+    daily = pl.read_parquet(absolute_path(str(tmp_path), mats[1].uri))
+    assert hourly["hours"].to_list() == [168] and hourly["mae"][0] > 0
+    assert sorted(set(daily["local_date"])) == [date(2023, 1, d) for d in range(17, 23)]
+
+
+def test_changed_observed_file_blocks(tmp_path, week):
+    p = week["silver.power_prices__entsoe_de_lu", "2023-01-18"]
+    (tmp_path / p["uri"]).write_bytes(b"changed")
+    cfg = {"first_utc": "2023-01-16T00:00:00Z", "hours": 168, "zones": {"DE_LU": {"bus": "DE00"}}}
+    mats, checks = B.compare_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", week))
+    assert mats == [] and checks[0].check_name == "inputs_valid" and "hash mismatch" in checks[0].metrics["error"]
