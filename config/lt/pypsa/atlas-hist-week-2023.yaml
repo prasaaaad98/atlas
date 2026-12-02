@@ -10,6 +10,15 @@ run:
   shared_resources:
     policy: false
 
+# Historical dispatch: no emissions cap. Upstream's default applies the planning-horizon
+# budget (2050 = 0, net zero), which forbids all fossil output (first benchmark solve,
+# 2026-12-02: infeasible; diagnostic showed 0 GWh fossil dispatch). Carbon cost enters via
+# the observed CO2 price (costs.emission_prices) instead. Both bounds null = no constraint.
+co2_budget:
+  relative: false
+  upper: null
+  lower: null
+
 # Electricity-only (PHASE_E_PLAN.md 3.1): sector coupling off.
 sector:
   enabled: false

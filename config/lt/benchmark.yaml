@@ -1,8 +1,9 @@
 # LT benchmark runs: which solved PyPSA-Eur network to check against which observed prices.
-# Read by atlas_pipelines.defs.lt_benchmark (Atlas wrapper) and scripts/lt_compare_week.py.
-# Model buses use TYNDP node codes from upstream build_bidding_zones (seen in
-# resources/<run>/bidding_zones.geojson). Invariant: every Atlas zone maps to exactly one
-# model bus that exists in the solved network, or the comparison fails; nothing is averaged.
+# Read by atlas_pipelines.defs.lt_benchmark (Atlas wrapper).
+# Model buses are TYNDP node codes from upstream build_bidding_zones plus the carrier
+# suffix "AC" (seen in the solved network, e.g. DE00AC; LU is its own node LUG1AC).
+# Invariant: every Atlas zone maps to exactly one model bus that exists in the solved
+# network, or the comparison fails; nothing is averaged.
 version: 1
 runs:
   atlas-hist-week-2023:
@@ -13,6 +14,6 @@ runs:
     hours: 168
     currency: EUR            # model costs are EUR (upstream cost data); observed prices EUR/MWh
     zones:
-      DE_LU: {bus: DE00, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
-      ES: {bus: ES00, note: "mainland node; island nodes excluded"}
-      SE3: {bus: SE03}
+      DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
+      ES: {bus: ES00AC, note: "mainland node; island nodes excluded"}
+      SE3: {bus: SE03AC}
