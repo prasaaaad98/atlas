@@ -359,6 +359,13 @@ serve:         ## D10: read-only serving API on 127.0.0.1:8090 (views over lake/
 	$(ATLAS) serve --port $(or $(PORT),8090)
 
 .PHONY: gridstatus-schedule gridstatus-live
+.PHONY: us-fundamentals-live us-fundamentals-schedule
+us-fundamentals-schedule: ## start accumulating observed ERCO/PJM fundamentals
+	$(ATLAS) schedules apply config/schedules/us_fundamentals.yaml
+
+us-fundamentals-live: ## supervise only the two-region EIA fundamentals worker
+	WORKER_SCRIPT=scripts/us_fundamentals_worker.py LOGS=lake/_logs/us-fundamentals bash scripts/gridstatus-live.sh
+
 gridstatus-schedule: ## apply the approved US daily schedules; start worker separately
 	$(ATLAS) schedules apply config/schedules/gridstatus.yaml
 

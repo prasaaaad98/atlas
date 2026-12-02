@@ -27,6 +27,7 @@ from atlas_pipelines.defs.weather import weather_pipelines
 from atlas_pipelines.defs.gridstatus_prices import gridstatus_pipelines
 from atlas_pipelines.defs.gridstatus_analytics import analytics_pipelines
 from atlas_pipelines.defs.gridstatus_live import live_pipelines
+from atlas_pipelines.defs.us_fundamentals import us_fundamental_pipelines
 
 
 def build_pipelines(registry: dict[str, Market]) -> dict[str, Pipeline]:
@@ -34,6 +35,7 @@ def build_pipelines(registry: dict[str, Market]) -> dict[str, Pipeline]:
     pipelines += gridstatus_pipelines()
     pipelines += analytics_pipelines()
     pipelines += live_pipelines()
+    pipelines += us_fundamental_pipelines(registry)
     by_name = {p.name: p for p in pipelines}
     if len(by_name) != len(pipelines):
         raise ValueError("duplicate pipeline names")

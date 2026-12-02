@@ -1,0 +1,11 @@
+# EIA public fundamentals with actual observation times; not a pre-auction load forecast.
+version: 1
+schedules:
+  us_fundamentals_daily:
+    why: ERCO/PJM demand and fuel generation; latest complete UTC day with conservative two-day lag
+    cron: '0 18 * * *'
+    tz: UTC
+    offset_days: -2
+    catchup: true
+    start: 2026-11-28
+    refetch_after_days: [7]
