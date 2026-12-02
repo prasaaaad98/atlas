@@ -122,3 +122,20 @@ def test_short_spacing_wait_does_not_spend_task_retry(monkeypatch):
     monkeypatch.setattr(client, 'http_get', lambda *a, **k: response)
     assert client.fetch('sample', {}, 24) is response
     assert sleeps == [4.1]
+
+
+def test_exhausted_budget_fails_definitively_without_fetch(monkeypatch):
+    # Failure test: Atlas answers 409 on reserve; the client must not call the
+    # provider and must fail as a known, non-retryable outcome (not 'unknown').
+    import io
+    from urllib.error import HTTPError
+    from atlas_pipelines.sources.gridstatus import client
+    from atlas_pipelines.core.task import DefiniteTaskError
+    monkeypatch.setattr(client,'credential',lambda:'test')
+    def refuse(req,timeout):
+        body=io.BytesIO(json.dumps({'error':'request_budget_exhausted','detail':'rows 95 reserved of 100, asked 24'}).encode())
+        raise HTTPError(req.full_url,409,'Conflict',{},body)
+    monkeypatch.setattr(client,'urlopen',refuse)
+    monkeypatch.setattr(client,'http_get',lambda *a,**k:pytest.fail('HTTP without permit'))
+    with pytest.raises(DefiniteTaskError) as e:client.fetch('sample',{},24)
+    assert e.value.error_class=='source_budget_exhausted' and 'asked 24' in str(e.value)

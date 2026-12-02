@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/prasaaaad98/atlas/internal/store"
 	"github.com/prasaaaad98/atlas/internal/testdb"
@@ -149,5 +150,22 @@ func TestClaimDeclaredPipelinesOverHTTP(t *testing.T) {
 	}
 	if code, c := call(t, srv, "POST", "/claim", `{"worker_id":"w2","pipelines":["some_other_pipeline","demo_grid"]}`); code != 200 || c["task"] != "fetch" {
 		t.Fatalf("claim declaring the pipeline: %d %v", code, c)
+	}
+}
+
+// An exhausted request budget is a 409 with its own code, so the Python client
+// can fail definitively instead of treating it like a malformed request.
+func TestRequestBudgetExhaustedIs409(t *testing.T) {
+	srv := server(t)
+	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if code, out := call(t, srv, "POST", "/request-budgets",
+		`{"key":"src","period_end":"`+end+`","requests":1,"rows":10,"spacing_seconds":1}`); code != 200 {
+		t.Fatalf("configure: %d %v", code, out)
+	}
+	if code, out := call(t, srv, "POST", "/request-budgets/src/reserve", `{"rows":11}`); code != 409 || out["error"] != "request_budget_exhausted" {
+		t.Fatalf("over-row reserve: %d %v", code, out)
+	}
+	if code, out := call(t, srv, "POST", "/request-budgets/src/reserve", `{"rows":-1}`); code != 400 {
+		t.Fatalf("negative rows: %d %v", code, out)
 	}
 }

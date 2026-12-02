@@ -38,7 +38,7 @@ from atlas_pipelines.core.lake import absolute_path
 from atlas_pipelines.core.manifest import read_pointer, set_pointer, write_run_manifest
 from atlas_pipelines.core.markets import iso_utc
 from atlas_pipelines.core.pipeline import Pipeline
-from atlas_pipelines.core.task import RetryableTaskError, TaskContext, blocking_failures
+from atlas_pipelines.core.task import DefiniteTaskError, RetryableTaskError, TaskContext, blocking_failures
 
 
 class MaterializationInvalid(Exception):
@@ -117,6 +117,9 @@ def run_pipeline(pipeline: Pipeline, partition_key: str, lake_root: str) -> RunR
                 [asdict(c) for c in e.checks],
             )
             continue  # nothing published; Atlas would retry
+        except DefiniteTaskError as e:
+            outcomes[name] = TaskOutcome(name, attempt_id, "FAILED_TERMINAL", e.error_class, str(e))
+            continue
         except MaterializationInvalid as e:
             outcomes[name] = TaskOutcome(name, attempt_id, "FAILED_TERMINAL", "materialization_invalid", str(e))
             continue

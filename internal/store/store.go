@@ -38,6 +38,10 @@ var (
 	ErrNotFound            = errors.New("not found")
 	ErrActiveRunExists     = errors.New("an active run already exists for this pipeline partition")
 	ErrIdempotencyMismatch = errors.New("idempotency key reused with a different request")
+	// ErrBudgetExhausted: the request budget period ended, or it has too few
+	// requests or rows left for this reservation. Retrying cannot help until the
+	// owner reconciles account usage and configures the next period.
+	ErrBudgetExhausted = errors.New("request budget exhausted or expired")
 )
 
 // ActiveRunError names the run currently holding the partition.

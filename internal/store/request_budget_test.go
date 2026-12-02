@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -180,5 +181,36 @@ func TestRequestBudgetZeroRowAllowanceAdmitsMetadataTask(t *testing.T) {
 	mustClaim(t, s, "metadata-worker")
 	if permit, err := s.ReserveRequest(ctx, "src", 0); err != nil || permit.Token == "" {
 		t.Fatalf("zero-row permit: %+v %v", permit, err)
+	}
+}
+
+// Failure test: a task is admitted while some rows remain, but its request needs
+// more rows than are left. Reserve must refuse with ErrBudgetExhausted (not a
+// generic invalid request) and charge nothing; a zero-row request still fits.
+func TestRequestBudgetRowShortfallIsDistinctAndUncharged(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.UpsertLimitKey(ctx, LimitKey{Key: "src", MaxConcurrency: 1, RPM: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfigureRequestBudget(ctx, RequestBudgetConfig{Key: "src", PeriodEnd: time.Now().Add(time.Hour), Requests: 5, Rows: 100, SpacingSeconds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, "UPDATE request_budgets SET rows_reserved=95 WHERE key='src'"); err != nil {
+		t.Fatal(err)
+	}
+	mustRegister(t, s, oneTaskKeyed("rows", "src"))
+	mustSubmit(t, s, "rows", "2026-11-24", "backfill")
+	mustClaim(t, s, "rows-worker") // 5 rows left: admission cannot know the need
+	_, err := s.ReserveRequest(ctx, "src", 24)
+	if !errors.Is(err, ErrBudgetExhausted) || errors.Is(err, ErrInvalid) {
+		t.Fatalf("shortfall error: %v", err)
+	}
+	var used, rows int
+	if err = s.pool.QueryRow(ctx, "SELECT requests_used, rows_reserved FROM request_budgets WHERE key='src'").Scan(&used, &rows); err != nil || used != 0 || rows != 95 {
+		t.Fatalf("shortfall charged: used=%d rows=%d %v", used, rows, err)
+	}
+	if permit, err := s.ReserveRequest(ctx, "src", 0); err != nil || permit.Token == "" {
+		t.Fatalf("zero-row permit after shortfall: %+v %v", permit, err)
 	}
 }

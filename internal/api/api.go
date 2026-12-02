@@ -354,6 +354,9 @@ func writeErr(w http.ResponseWriter, log *slog.Logger, err error) {
 		writeJSON(w, http.StatusConflict, errBody{Error: "stale_attempt", Detail: err.Error()})
 	case errors.Is(err, domain.ErrIllegalTransition):
 		writeJSON(w, http.StatusConflict, errBody{Error: "illegal_transition", Detail: err.Error()})
+	case errors.Is(err, store.ErrBudgetExhausted):
+		// Distinct from 400 so clients fail definitively without a provider call.
+		writeJSON(w, http.StatusConflict, errBody{Error: "request_budget_exhausted", Detail: err.Error()})
 	case errors.Is(err, store.ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, errBody{Error: "invalid_request", Detail: err.Error()})
 	case errors.Is(err, store.ErrNotFound):

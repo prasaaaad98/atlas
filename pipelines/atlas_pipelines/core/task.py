@@ -96,6 +96,19 @@ class RetryableTaskError(Exception):
         self.checks = list(checks or [])
 
 
+class DefiniteTaskError(Exception):
+    """The task stopped before any external call and retrying cannot help (e.g. a
+    shared request budget is exhausted until the owner configures a new period).
+
+    Recorded as failed_definite and not retryable: the task knows no external
+    effect happened, unlike an arbitrary exception whose outcome is unknown.
+    """
+
+    def __init__(self, error_class: str, message: str):
+        super().__init__(message)
+        self.error_class = error_class
+
+
 def blocking_failures(checks: list[CheckResult]) -> list[CheckResult]:
     """Checks that must stop the current pointer from moving (ADR-003 decision 5)."""
     return [c for c in checks if c.severity == "blocking" and not c.passed]

@@ -9,7 +9,7 @@ import urllib.error
 import pytest
 
 from atlas_pipelines.core.pipeline import Pipeline, TaskDef
-from atlas_pipelines.core.task import CheckResult, RetryableTaskError
+from atlas_pipelines.core.task import CheckResult, DefiniteTaskError, RetryableTaskError
 from atlas_pipelines.defs.demo import demo_pipelines
 from atlas_pipelines.worker import AtlasClient, AtlasError, pipeline_definition, run_one, work
 
@@ -87,6 +87,17 @@ def test_unexpected_exception_is_not_retryable_and_outcome_unknown(lake):
     [f] = fake.reports("fail")
     assert (f["error_class"], f["outcome"], f["retryable"]) == ("task_error", "unknown", False)
     assert "boom" in f["detail"]
+
+
+def test_definite_error_is_known_outcome_and_not_retryable(lake):
+    # e.g. an exhausted request budget: no external call happened, so the
+    # outcome is failed_definite (not unknown) and retrying cannot help.
+    def fn(ctx):
+        raise DefiniteTaskError("source_budget_exhausted", "budget period ended")
+    fake = FakeAtlas([claim("p", "t")])
+    run_one(AtlasClient(fake.send), one_task_pipeline(fn), lake, "w")
+    [f] = fake.reports("fail")
+    assert (f["error_class"], f["outcome"], f["retryable"]) == ("source_budget_exhausted", "failed_definite", False)
 
 
 def test_unknown_task_and_interval_mismatch_fail_without_running(lake):

@@ -50,7 +50,7 @@ from datetime import datetime, timezone
 from atlas_pipelines.core.markets import iso_utc
 from atlas_pipelines.core.pipeline import Pipeline
 from atlas_pipelines.core.runner import MaterializationInvalid, _verify
-from atlas_pipelines.core.task import RetryableTaskError, TaskContext
+from atlas_pipelines.core.task import DefiniteTaskError, RetryableTaskError, TaskContext
 
 USER_AGENT = "atlas-grid-worker/0.1"
 
@@ -261,6 +261,9 @@ def run_one(client: AtlasClient, pipelines: dict[str, Pipeline], lake_root: str,
     except RetryableTaskError as e:
         outcome = "unknown" if e.error_class == "network" else "failed_definite"
         return fail(e.error_class, str(e), outcome, True, e.retry_after_s)
+    except DefiniteTaskError as e:
+        # The task stopped before any external call: a known, non-retryable outcome.
+        return fail(e.error_class, str(e), "failed_definite", False)
     except MaterializationInvalid as e:
         return fail("materialization_invalid", str(e), "failed_definite", False)
     except Exception:

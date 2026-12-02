@@ -96,6 +96,9 @@ func admit(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	// failed execution. Lock order: task -> limit key -> optional budget -> run.
 	// The budget lock serializes this check with reserve/finish/configure;
 	// actual request allowance is still reserved by the client before HTTP.
+	// Rows: row_budget=0 is a metadata-only budget, so zero-row tasks stay
+	// admissible. The claim does not know a task's row need; ReserveRequest
+	// enforces rows exactly and returns ErrBudgetExhausted on a shortfall.
 	var ready bool
 	err := tx.QueryRow(ctx, `SELECT period_end > clock_timestamp()
 		AND next_at <= clock_timestamp() AND active_until <= clock_timestamp()

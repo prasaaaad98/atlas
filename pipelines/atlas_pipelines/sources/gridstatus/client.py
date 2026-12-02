@@ -7,10 +7,11 @@ import json
 import os
 import time
 from urllib.parse import urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from atlas_pipelines.core.http import http_get, RateLimiter
-from atlas_pipelines.core.task import RetryableTaskError
+from atlas_pipelines.core.task import DefiniteTaskError, RetryableTaskError
 
 
 def credential():
@@ -26,8 +27,20 @@ def budget_post(action, body):
         raise ValueError('request budget endpoint must be local')
     req = Request(base + '/request-budgets/gridstatus/' + action,
                   data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'}, method='POST')
-    with urlopen(req, timeout=10) as response:
-        return json.load(response)
+    try:
+        with urlopen(req, timeout=10) as response:
+            return json.load(response)
+    except HTTPError as error:
+        # Atlas answers 409 request_budget_exhausted when the period ended or too
+        # few requests/rows remain. No provider call has happened; retrying the
+        # task cannot help until the owner reconciles usage and reconfigures.
+        if error.code == 409 and action == 'reserve':
+            try:
+                detail = json.load(error).get('detail', '')
+            except ValueError:
+                detail = ''
+            raise DefiniteTaskError('source_budget_exhausted', f'Grid Status request budget: {detail}') from error
+        raise
 
 
 def fetch(dataset, params, row_limit):

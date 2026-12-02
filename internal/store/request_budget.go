@@ -63,8 +63,16 @@ func (s *Store) ReserveRequest(ctx context.Context, key string, rows int64) (Req
 	if err = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return RequestReservation{}, err
 	}
-	if !now.Before(end) || used >= maxRequests || rows > maxRows-reserved {
-		return RequestReservation{}, fmt.Errorf("%w: request budget exhausted or expired; reconcile account usage", ErrInvalid)
+	// row_budget is a hard row allowance: 0 means metadata-only (zero-row
+	// requests). Claim admission cannot know a task's row need, so this is the
+	// only place rows are enforced; a shortfall is a distinct, non-retryable
+	// error, and nothing is charged.
+	if !now.Before(end) {
+		return RequestReservation{}, fmt.Errorf("%w: period ended; reconcile account usage", ErrBudgetExhausted)
+	}
+	if used >= maxRequests || rows > maxRows-reserved {
+		return RequestReservation{}, fmt.Errorf("%w: requests %d/%d, rows %d reserved of %d, asked %d",
+			ErrBudgetExhausted, used, maxRequests, reserved, maxRows, rows)
 	}
 	if active.After(next) {
 		next = active
