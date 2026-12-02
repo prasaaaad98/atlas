@@ -20,9 +20,11 @@ sector:
 countries: [DE, LU, ES, SE, FR, NL, BE, PL, CZ, AT, CH, DK, 'NO', FI, PT]
 
 # One hourly winter week in the training year (hindcast split: train 2023).
+# 2023-01-16..22: zero demand gaps in all 15 countries in the upstream archive (owner
+# decision 2026-12-02; Jan 9-15 has 2 missing FR hours on Jan 12, never filled).
 snapshots:
-  start: "2023-01-09"
-  end: "2023-01-16"
+  start: "2023-01-16"
+  end: "2023-01-23"
   inclusive: left
 
 electricity:

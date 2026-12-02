@@ -33,6 +33,8 @@ evidence:
   # 2026-12-02: upstream test config (BE, 1 week of 2013, tutorial data) ran end to end:
   # 64/64 jobs, 18 min wall, peak RSS 1.65 GB. Evidence: local_only/lt/runs/run-20261202T132809Z.log
   environment_verified: true
-  workflow_input_audit_complete: false
+  # 2026-12-02: docs/architecture/lt-e0-input-audit.md + ADR-E07; decisions applied, dry run
+  # 64 jobs, week demand complete (168 h x 15 countries, nothing filled).
+  workflow_input_audit_complete: true
   real_network_fixture_saved: true   # local_only/lt/fixtures/e1-smoke/solved_2050.nc sha256 80d0e091...; structural only (7 daily snapshots)
   compute_benchmark_recorded: false   # tutorial timing is not representative; needs a DE_LU/ES/SE3 hourly run

@@ -21,9 +21,9 @@ def test_real_proposal_is_consistent_but_not_ready():
     report = inspect_plan(proposal(), REPO)
     assert report["errors"] == []
     assert report["ready"] is False
-    # Environment and a smoke-network fixture are verified; a representative compute
-    # benchmark and the input audit still are not, so the proposal stays not ready.
-    assert {"compute_benchmark_recorded", "workflow_input_audit_complete"} <= set(report["pending"])
+    # Environment, smoke-network fixture and input audit are recorded; a representative
+    # compute benchmark is not, so the proposal stays not ready.
+    assert "compute_benchmark_recorded" in report["pending"]
     assert "environment_verified" not in report["pending"]
 
 
