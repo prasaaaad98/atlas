@@ -37,10 +37,10 @@ ROUNDS = 300
 DST = {"none": 0, "short": 1, "long": 2}
 
 
-def matrix(frame: pl.DataFrame) -> np.ndarray:
+def matrix(frame: pl.DataFrame, feature_names=FEATURES) -> np.ndarray:
     f = frame.with_columns(pl.col("dst_transition").replace_strict(DST, default=None, return_dtype=pl.Float64).alias("dst_code"))
     cols = []
-    for c in FEATURES:
+    for c in feature_names:
         if c not in f.columns:
             cols.append(np.full(f.height, np.nan))
         else:
@@ -49,21 +49,22 @@ def matrix(frame: pl.DataFrame) -> np.ndarray:
 
 
 class LGBMQuantile(PriceModel):
-    def __init__(self, seed: int = 0, quantiles=QUANTILES, rounds: int = ROUNDS):
+    def __init__(self, seed: int = 0, quantiles=QUANTILES, rounds: int = ROUNDS, feature_names=FEATURES):
         self.seed, self.quantiles, self.rounds = seed, tuple(quantiles), rounds
         self.model_id = f"lgbm_q_s{seed}"
+        self.feature_names = tuple(feature_names)
         self.boosters: dict[float, lgb.Booster] = {}
 
     def fit(self, train: pl.DataFrame) -> "LGBMQuantile":
         ok = train.filter(pl.col("price").is_not_null() & pl.col("price").is_finite())
         if ok.height < 500:
             raise ValueError(f"{self.model_id}: too few training rows ({ok.height})")
-        X, y = matrix(ok), ok["price"].to_numpy()
+        X, y = matrix(ok, self.feature_names), ok["price"].to_numpy()
         self.boosters = {}
         for q in self.quantiles:
             params = {**PARAMS, "alpha": q, "seed": self.seed, "bagging_seed": self.seed, "feature_fraction_seed": self.seed,
                       "data_random_seed": self.seed}
-            self.boosters[q] = lgb.train(params, lgb.Dataset(X, y, feature_name=list(FEATURES), free_raw_data=False),
+            self.boosters[q] = lgb.train(params, lgb.Dataset(X, y, feature_name=list(self.feature_names), free_raw_data=False),
                                          num_boost_round=self.rounds)
         return self
 
@@ -71,7 +72,7 @@ class LGBMQuantile(PriceModel):
         if not self.boosters:
             raise ValueError(f"{self.model_id}: not fitted")
         f = features.sort("interval_start_utc")
-        X = matrix(f)
+        X = matrix(f, self.feature_names)
         raw = np.column_stack([self.boosters[q].predict(X) for q in self.quantiles])
         vals, crossing = sorted_quantiles(raw)
         return QuantileForecast(f["interval_start_utc"].to_list(), np.round(vals, 6), self.quantiles, crossing)

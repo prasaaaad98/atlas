@@ -1,0 +1,12 @@
+# Fixed initial research settings. No parameter selection using holdout results.
+version: 1
+evaluation_start: '2025-01-01'
+evaluation_end: '2025-12-31'
+training_days: 365
+retrain_days: 7
+folds: 4
+lear_windows: [365]
+lgbm_rounds: 100
+seed: 0
+fundamentals_evaluation: observed_only
+price_history: revised_price_research

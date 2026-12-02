@@ -11,9 +11,14 @@ products:
     intervals: [{effective_from: 2022-01-01, minutes: 60}]
     price_floor: null
     price_cap: null
-    gate_closure_local: null
+    gate_closure_local: '10:00'
     publication_local: '13:30'
 gridstatus:
+  forecasting:
+    fundamentals_ba: ERCO
+    fundamentals_lag_days: 7
+    gate_source: https://www.ercot.com/files/docs/2025/08/22/2026_01-Day-Ahead-Market-Operations.pdf
+    history_mode: revised_price_research
   dataset: ercot_spp_day_ahead_hourly
   location: HB_NORTH
   location_type: Trading Hub
