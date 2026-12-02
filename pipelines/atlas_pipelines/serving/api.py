@@ -99,6 +99,18 @@ def create_app(lake_root: str, atlas_url: str | None = None) -> FastAPI:
         return {"version": SERVING_VERSION, "source": "reports/forecast/backtests (internal research)", "rows": out,
                 "path_note": str(Path("reports") / "forecast" / "backtests")}
 
+    @app.get('/v1/us-backtests')
+    def us_backtests(zone: str, public: bool = False):
+        from atlas_pipelines.core import config
+        from atlas_pipelines.serving.us_reports import reports
+        if public: raise HTTPException(403,'US backtests are internal research')
+        if not any(m['zone']==zone and m['native_index'] for m in market_metadata()):
+            raise HTTPException(404,'unknown US hub')
+        try:
+            return {'runs':reports(config.REPO_ROOT/'reports/forecast/us_backtests',zone)}
+        except (ValueError,OSError) as error:
+            raise HTTPException(503,f'US research report unavailable: {error}') from None
+
     @app.post("/v1/refresh")
     def refresh():
         serving.refresh()

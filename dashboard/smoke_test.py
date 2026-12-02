@@ -25,6 +25,8 @@ for zone, page in [(z, p) for z in ('DE_LU', 'HB_NORTH', 'WESTERN_HUB') for p in
             errs.append('Expected US analytics chart or table missing')
         if page == 'Monthly report' and not at.download_button:
             errs.append('Expected monthly report missing')
+        if page == 'Model scorecard' and not at.dataframe:
+            errs.append('Expected completed US research scorecard missing')
     shown = [w.value[:70] for w in at.warning] + [i.value[:70] for i in at.info] + [e.value[:90] for e in at.error]
     status = "OK" if not errs else "EXCEPTION"
     failed += bool(errs)

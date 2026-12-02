@@ -131,6 +131,23 @@ elif page == "Monthly report":
             st.info(f'Report unavailable for this month: {error}')
 
 elif page == "Model scorecard":
+    if market['native_index']:
+        st.header(f'US forecast backtests: {zone} (USD)')
+        try:
+            runs=get('/v1/us-backtests',zone=zone)['runs']
+        except OSError as error:
+            st.error(f'Backtests unavailable: {error}')
+            st.stop()
+        if not runs:
+            st.info('No completed US research evaluation yet.')
+        else:
+            chosen=st.selectbox('Research run',[r['run'] for r in runs])
+            study=next(r for r in runs if r['run']==chosen)
+            st.caption(f"{study['metadata']['first']} to {study['metadata']['last']}; historical research, not a live track record.")
+            st.dataframe(pd.DataFrame(study['rows']),width='stretch')
+            for limitation in study['metadata']['limitations']:
+                st.caption(limitation)
+        st.stop()
     if not market['forecasts']:
         st.info('US forecasting and backtests are planned for step 5; no US forecast performance is available yet.')
         st.stop()

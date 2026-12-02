@@ -81,6 +81,10 @@ def test_api_serves_rows_and_403_for_public_on_localhost(lake):
         us = {m['zone']: m for m in metadata['markets'] if m['native_index']}
         assert set(us) == {'HB_NORTH', 'WESTERN_HUB'}
         assert all(m['currency'] == 'USD' and not m['forecasts'] for m in us.values())
+        for query, code in [('zone=HB_NORTH&public=true', 403), ('zone=DE_LU', 404)]:
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(f'{base}/v1/us-backtests?{query}', timeout=10)
+            assert e.value.code == code
         for query, code in [('zone=HB_NORTH&month=2026-11-01&public=true', 403),
                             ('zone=OTHER&month=2026-11-01', 422),
                             ('zone=HB_NORTH&month=2026-11-02', 422),
