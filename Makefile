@@ -360,6 +360,13 @@ serve:         ## D10: read-only serving API on 127.0.0.1:8090 (views over lake/
 
 .PHONY: gridstatus-schedule gridstatus-live
 .PHONY: us-fundamentals-live us-fundamentals-schedule
+.PHONY: us-shadow-live us-shadow-schedule
+us-shadow-schedule: ## apply prospective US forecasts and next-day scoring
+	$(ATLAS) schedules apply config/schedules/us_shadow.yaml
+
+us-shadow-live: ## supervised local-only US forecast/scoring worker
+	WORKER_SCRIPT=scripts/us_shadow_worker.py LOGS=lake/_logs/us-shadow bash scripts/gridstatus-live.sh
+
 us-fundamentals-schedule: ## start accumulating observed ERCO/PJM fundamentals
 	$(ATLAS) schedules apply config/schedules/us_fundamentals.yaml
 

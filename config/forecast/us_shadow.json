@@ -1,0 +1,10 @@
+{
+  "ercot": {
+    "path": "reports/forecast/us_calibration/ercot-20261202T093512Z/calibration.json",
+    "hash": "sha256:c15f4ff1369fbecee12aa468db875e2b9426d32d25ead6fcb657b413af066842"
+  },
+  "pjm": {
+    "path": "reports/forecast/us_calibration/pjm-20261202T093513Z/calibration.json",
+    "hash": "sha256:ef1ec6771e6da69aef808e0ea69504fd35af6d914532d43a56555125ce4893f7"
+  }
+}
