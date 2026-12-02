@@ -173,10 +173,18 @@ elif page == "Live shadow":
         st.info('Live US forecasts are not implemented yet (step 5).')
         st.stop()
     st.header(f"Live shadow track record: {zone}")
+    st.caption(f'Prices: {currency}/MWh; trading margin: {currency}. Paper forecasts only; no orders are sent.')
+    pending = rows('forecast_vs_actual', zone=zone)
+    if not pending.empty:
+        latest = pending[pending['delivery_date'] == pending['delivery_date'].max()]
+        st.subheader('Latest prospective forecasts')
+        st.dataframe(latest, width='stretch')
+        if market['native_index']:
+            st.caption('Raw LEAR and experimentally calibrated LEAR are compared. Historical training uses revised prices; calibration may drift.')
     t = rows("shadow_track_record", zone=zone)
     if t.empty:
         st.info("No shadow forecasts scored yet (starts after the shadow schedule is applied).")
-    else:
+    elif not t['spec_id'].dropna().empty:
         spec = st.selectbox("Battery", sorted(t["spec_id"].dropna().unique()))
         ok = t[(t["status"] == "scored") & (t["spec_id"] == spec)].copy()
         ok["delivery_date"] = pd.to_datetime(ok["delivery_date"])
@@ -184,6 +192,9 @@ elif page == "Live shadow":
         misses = t[t["status"] == "miss"]
         st.metric("Missed days (any model)", int(misses["delivery_date"].nunique()))
         st.dataframe(t, width="stretch")
+    else:
+        st.info('Only missed forecasts have been recorded so far; no scored battery results yet.')
+        st.dataframe(t, width='stretch')
 
 else:
     st.header("Pipeline health")

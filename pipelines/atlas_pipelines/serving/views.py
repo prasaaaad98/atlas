@@ -39,7 +39,7 @@ def market_metadata() -> list[dict]:
             out.append(dict(id=key, zone=zone, market=product.canonical_market,
                             currency=market.currency, timezone=market.timezone,
                             native_index=bool(market.raw.get("gridstatus")),
-                            forecasts=key == "entsoe",
+                            forecasts=key in ('entsoe','ercot','pjm'),
                             intervals=[dict(effective_from=str(r.effective_from), minutes=r.minutes)
                                        for r in product.intervals]))
     return out
@@ -89,7 +89,7 @@ VIEWS = {
                                   "ON p.zone = f.zone AND p.interval_start_utc = f.interval_start_utc", "model", "delivery_date"),
     "shadow_track_record": ViewDef("shadow_track_record", "Shadow forecasts settled at actual prices, misses included (D8)",
                                    "gold.shadow_scores",
-                                   "SELECT zone, delivery_date, model_id, model_version, status, spec_id, revenue, perfect_revenue, "
+                                   "SELECT zone, {currency_zone} AS currency, delivery_date, model_id, model_version, status, spec_id, revenue, perfect_revenue, "
                                    "capture, mae, crps, coverage90 FROM {t}", "model", "delivery_date"),
 }
 
@@ -136,6 +136,9 @@ class Serving:
             "WHEN market = '" + m['market'].replace("'", "''") + "' THEN '" + m['currency'] + "'"
             for m in metadata) + " END"
         self.available = {}
+        currency_zone = "CASE " + " ".join(
+            "WHEN zone = '" + m['zone'].replace("'", "''") + "' THEN '" + m['currency'] + "'"
+            for m in metadata) + " END"
         for v in VIEWS.values():
             if v.table not in tables or ("{prices}" in v.sql and "silver.power_prices" not in tables):
                 self.available[v.name] = 0
@@ -143,7 +146,7 @@ class Serving:
             layer, name = v.table.split(".", 1)
             t = f"(SELECT * FROM lake.\"{layer}\".\"{name}\" WHERE zone IN ('{zones}'))"
             prices = f"(SELECT * FROM lake.\"silver\".\"power_prices\" WHERE zone IN ('{zones}'))"
-            con.execute(f"CREATE VIEW serving.{v.name} AS {v.sql.format(t=t, prices=prices, currency=currency)}")
+            con.execute(f"CREATE VIEW serving.{v.name} AS {v.sql.format(t=t, prices=prices, currency=currency, currency_zone=currency_zone)}")
             self.available[v.name] = con.execute(f"SELECT COUNT(DISTINCT zone) FROM serving.{v.name}").fetchone()[0]
         self.con = con
 
