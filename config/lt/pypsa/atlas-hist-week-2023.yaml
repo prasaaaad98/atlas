@@ -1,0 +1,70 @@
+# LT-E0 candidate PyPSA-Eur configuration for the first historical benchmark week.
+# Purpose: enumerate the exact inputs a real Atlas run would use (workflow input audit),
+# before any download or solve. It is a proposal: not a validated model and not market data.
+# Read by: local_only/lt/runs/run-pypsa.ps1 (dry run only, until the audit is accepted).
+# Invariant: no capacity expansion, no synthetic or filled demand, no AGPL shapes.
+# Design: docs/architecture/lt-e0-benchmark-design.md (experiment order, step 2).
+
+run:
+  name: atlas-hist-week-2023
+  shared_resources:
+    policy: false
+
+# Electricity-only (PHASE_E_PLAN.md 3.1): sector coupling off.
+sector:
+  enabled: false
+
+# Atlas zones DE_LU, ES, SE3 plus every zone they are directly interconnected with,
+# so cross-border flows into the three zones are modelled (benchmark design: retain
+# European interconnections). Not a claim that this boundary is sufficient; E2 tests it.
+countries: [DE, LU, ES, SE, FR, NL, BE, PL, CZ, AT, CH, DK, 'NO', FI, PT]
+
+# One hourly winter week in the training year (hindcast split: train 2023).
+snapshots:
+  start: "2023-01-09"
+  end: "2023-01-16"
+  inclusive: left
+
+electricity:
+  # Historical dispatch: fleet is fixed, nothing may be built by the optimiser.
+  extendable_carriers:
+    Generator: []
+    StorageUnit: []
+    Store: []
+    Link: []
+  # Plants in operation during 2023 (upstream default selects the 2025/26 fleet).
+  powerplants_filter: "(DateOut >= 2023 or DateOut != DateOut) and (DateIn <= 2023 or DateIn != DateIn)"
+
+  # Renewable fleet as of the hindcast year (upstream default: 2024).
+  estimate_renewable_capacities:
+    year: 2023
+
+# A 2023 week needs 2023 weather (upstream default cutout is 2013). Prebuilt upstream
+# archive europe-2023-sarah3-era5.nc, 6.59 GB: download NOT yet approved (audit finding).
+atlite:
+  default_cutout: europe-2023-sarah3-era5
+
+# Do not add planned/under-construction projects to a historical network.
+transmission_projects:
+  enable: false
+
+load:
+  # Missing demand stays missing: no interpolation, no time-shift filling,
+  # no synthetic supplement, no upstream manual adjustments (Atlas data guardrails).
+  fill_gaps:
+    enable: false
+  manual_adjustments: false
+  supplement_synthetic: false
+
+clustering:
+  # Bidding-zone resolution. NOTE (audit finding): upstream build_bidding_zones uses the
+  # AGPL electricitymaps shapes as its baseline; the plan requires MIT entsoe-py shapes
+  # only. This config does not resolve that; see the audit report.
+  mode: administrative
+  administrative:
+    level: bz
+
+solving:
+  solver:
+    name: highs
+    options: highs-default
