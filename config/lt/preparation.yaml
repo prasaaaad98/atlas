@@ -8,7 +8,7 @@ model:
   repository: https://github.com/PyPSA/pypsa-eur
   tag: v2026.09.0
   commit: c8209014468dbb3bf43257f45d34abc6e3c8c898
-  installed: false
+  installed: true   # pixi win-64 lock, --skip gurobi; upstream PR #2374 backported (local_only/lt/patches)
 milestone_years: [2027, 2030, 2035, 2040]
 scenario_names: [central, low, high]
 real_price_base_year: 2026
@@ -30,7 +30,9 @@ decisions:
   acceptance_threshold_confirmed: true
   launch_sequence_confirmed: false
 evidence:
-  environment_verified: false
+  # 2026-12-02: upstream test config (BE, 1 week of 2013, tutorial data) ran end to end:
+  # 64/64 jobs, 18 min wall, peak RSS 1.65 GB. Evidence: local_only/lt/runs/run-20261202T132809Z.log
+  environment_verified: true
   workflow_input_audit_complete: false
-  real_network_fixture_saved: false
-  compute_benchmark_recorded: false
+  real_network_fixture_saved: true   # local_only/lt/fixtures/e1-smoke/solved_2050.nc sha256 80d0e091...; structural only (7 daily snapshots)
+  compute_benchmark_recorded: false   # tutorial timing is not representative; needs a DE_LU/ES/SE3 hourly run
