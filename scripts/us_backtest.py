@@ -45,7 +45,7 @@ def main():
     out.mkdir(parents=True,exist_ok=False)
     client=AtlasClient(urllib_send(os.getenv('ATLAS_URL','http://127.0.0.1:8080')))
     prefixes=('silver.power_prices__'+args.market+'_','silver.demand__us_ba_',
-              'silver.generation__us_ba_','gold.price_observations__'+args.market+'_')
+              'silver.generation__us_ba_','silver.generation_vintages__us_ba_','gold.price_observations__'+args.market+'_')
     pointers=atlas_pointers(client,prefixes)
     reader=USReader(args.lake,market,zone,reg['us_ba'],index={(p['asset_key'],p['partition_key']):p for p in pointers})
     (out/'input-pointers.json').write_text(json.dumps(pointers,indent=2),encoding='utf-8')
