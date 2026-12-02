@@ -57,9 +57,9 @@ load:
   supplement_synthetic: false
 
 clustering:
-  # Bidding-zone resolution. NOTE (audit finding): upstream build_bidding_zones uses the
-  # AGPL electricitymaps shapes as its baseline; the plan requires MIT entsoe-py shapes
-  # only. This config does not resolve that; see the audit report.
+  # Bidding-zone resolution. upstream build_bidding_zones uses the AGPL electricitymaps
+  # shapes as its baseline. Owner decision 2026-12-02 (ADR-E07): accepted for INTERNAL
+  # research only; any published output must first be rebuilt on MIT entsoe-py shapes.
   mode: administrative
   administrative:
     level: bz
@@ -68,3 +68,21 @@ solving:
   solver:
     name: highs
     options: highs-default
+
+# Owner decision 2026-12-02 (ADR-E07): 2025 cost/efficiency file, nearest available to
+# 2023 (files exist in 5-year steps; recorded approximation), and monthly fossil fuel
+# prices from the World Bank commodity series (CC-BY) instead of static fuel costs.
+costs:
+  year: 2025
+  # CO2: Atlas EEX primary-auction proxy for January 2023 (T3PA, volume-weighted over
+  # 15 auctions 2023-01-09..31), local_only/lt/scenario-drafts/eua-monthly-2023-2025.json
+  # sha256 b7a2e3a2... Ex-post monthly value, internal research only. The whole week lies
+  # in January, so a static price is exact for this run; the unversioned Instrat series
+  # is still built by upstream but not used (dynamic: false).
+  emission_prices:
+    enable: true
+    dynamic: false
+    co2: 79.98537185477304
+
+conventional:
+  dynamic_fuel_price: true
