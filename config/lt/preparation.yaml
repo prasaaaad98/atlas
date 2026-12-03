@@ -8,7 +8,7 @@ model:
   repository: https://github.com/PyPSA/pypsa-eur
   tag: v2026.11.1   # re-pinned 2026-12-03 (owner-approved); was v2026.09.0 c8209014
   commit: ec79876d2b484fd1e65abc71835444c6bacb0874
-  installed: true   # pixi win-64 lock (559 pkgs, PyPSA 1.4.0, HiGHS 1.15.1), --skip gurobi; local patches: 0003 (upstream #2466), 0004 (Atlas-local, empty-stores TES constraint)
+  installed: true   # pixi win-64 lock (559 pkgs, PyPSA 1.4.0, HiGHS 1.15.1), --skip gurobi; local patches: 0003 (upstream #2466), 0004 (Atlas-local, empty-stores TES constraint), 0005 (Atlas-local, CO2 input from dataset folder)
 milestone_years: [2027, 2030, 2035, 2040]
 scenario_names: [central, low, high]
 real_price_base_year: 2026

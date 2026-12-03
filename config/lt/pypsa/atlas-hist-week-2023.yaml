@@ -1,7 +1,7 @@
 # LT-E0 candidate PyPSA-Eur configuration for the first historical benchmark week.
 # Purpose: enumerate the exact inputs a real Atlas run would use (workflow input audit),
 # before any download or solve. It is a proposal: not a validated model and not market data.
-# Read by: local_only/lt/runs/run-pypsa.ps1. Pinned PyPSA-Eur v2026.11.1 (ec79876d) + local patches 0003, 0004.
+# Read by: local_only/lt/runs/run-pypsa.ps1. Pinned PyPSA-Eur v2026.11.1 (ec79876d) + local patches 0003, 0004, 0005.
 # Invariant: no capacity expansion, no synthetic or filled demand; AGPL bidding-zone shapes internal only (ADR-E07).
 # Design: docs/architecture/lt-e0-benchmark-design.md (experiment order, step 2).
 
@@ -86,15 +86,24 @@ solving:
 # prices from the World Bank commodity series (CC-BY) instead of static fuel costs.
 costs:
   year: 2025
-  # CO2: Atlas EEX primary-auction proxy for January 2023 (T3PA, volume-weighted over
-  # 15 auctions 2023-01-09..31), local_only/lt/scenario-drafts/eua-monthly-2023-2025.json
-  # sha256 b7a2e3a2... Ex-post monthly value, internal research only. The whole week lies
-  # in January, so a static price is exact for this run; the unversioned Instrat series
-  # is still built by upstream but not used (dynamic: false).
+  # CO2: Atlas EEX primary-auction monthly proxy (T3PA, volume-weighted, ex post, internal
+  # research only; ADR-E07 decision 3), as an hourly step file written by
+  # scripts/lt_co2_price_file.py (Jan 2023 = 79.985 EUR/t over 15 auctions). rolling_window
+  # must be 1: the file is already hourly and upstream's rolling mean is row-wise.
   emission_prices:
     enable: true
-    dynamic: false
-    co2: 79.98537185477304
+    dynamic: true
+    rolling_window: 1
+
+# Upstream's CO2 dataset slot points at the Atlas file (source `build` = Atlas-produced; the
+# schema allows only archive|primary|build), registered in
+# local_only/lt/atlas-data-versions.csv. No retrieve rule exists for this source, so the
+# live, unversioned Instrat API is no longer fetched (it was, unused, in earlier runs).
+data:
+  version_files: [data/versions.csv, ../atlas-data-versions.csv]
+  instrat_co2_prices:
+    source: build
+    version: eex-t3pa-monthly-2023-v1
 
 conventional:
   dynamic_fuel_price: true
