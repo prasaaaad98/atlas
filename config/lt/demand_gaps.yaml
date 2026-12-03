@@ -39,3 +39,21 @@ eic:
 # excluding the gap hours themselves.
 tolerance_rel: 0.01
 min_overlap_hours: 12
+
+# Hours ENTSO-E itself does not publish (6 of 15 for 2023: FR 5, DK 1) are tried from the grid
+# operator's own open data. Owner decision 2026-12-03 (option a): candidates per country are tried
+# in this order, each must pass the same overlap check against the archive; the first that passes
+# supplies the hour. Order and hourly method are fixed here before any data is seen. If none passes,
+# the hour stays unresolved (owner's fallback: flagged interpolation, option b, separate decision).
+operator_sources:
+  FR:
+    - id: rte_eco2mix_cons_def
+      licence: Licence Ouverte v2.0 (Etalab), https://www.etalab.gouv.fr/wp-content/uploads/2017/04/ETALAB-Licence-Ouverte-v2.0.pdf
+      hourly: mean of the two half-hourly `consommation` values (MW) whose date_heure falls in the UTC hour
+  DK:
+    - id: energinet_electricitybalancenonv
+      licence: CC-BY 4.0 (Source - Energinet, www.energidataservice.dk), https://www.energidataservice.dk/terms-and-conditions
+      hourly: TotalLoad DK1 + DK2 (MWh per hour = average MW); both areas required
+    - id: energinet_productionconsumptionsettlement
+      licence: CC-BY 4.0 (Source - Energinet, www.energidataservice.dk), https://www.energidataservice.dk/terms-and-conditions
+      hourly: GrossConsumptionMWh DK1 + DK2; both areas required

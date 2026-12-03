@@ -210,13 +210,17 @@ demo-lt-e0-inputs: ## Inspect verified local TYNDP inputs; incomplete draft JSON
 demo-lt-e0-carbon: ## Offline, internal monthly EUA proxy from owner-fetched EEX history
 	$(LT_PY) scripts/lt_e0_carbon.py
 
-.PHONY: lt-co2-file lt-demand-gaps-fetch lt-demand-gaps-build
+.PHONY: lt-co2-file lt-demand-gaps-fetch lt-demand-gaps-build lt-demand-gaps-operator-fetch lt-demand-gaps-operator-build
 lt-co2-file:   ## Offline: PyPSA-Eur hourly CO2 file from the verified EEX proxy (YEARS=2023)
 	$(LT_PY) scripts/lt_co2_price_file.py --years $(or $(YEARS),2023)
 lt-demand-gaps-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E load for the days missing in PyPSA-Eur's 2023 demand (DRY=1 lists only)
 	$(PY) scripts/lt_demand_gap_fetch.py fetch $(if $(DRY),--dry-run,)
 lt-demand-gaps-build: ## Offline: overlap check + demand supplement from the latest fetch (never fills)
 	$(PY) scripts/lt_demand_gap_fetch.py build
+lt-demand-gaps-operator-fetch: ## OWNER-RUN, network: RTE/Energinet demand for hours ENTSO-E lacks (DRY=1 lists only)
+	$(PY) scripts/lt_demand_gap_fetch.py operator-fetch $(if $(DRY),--dry-run,)
+lt-demand-gaps-operator-build: ## Offline: overlap check per operator candidate; final demand supplement
+	$(PY) scripts/lt_demand_gap_fetch.py operator-build
 
 pipelines-test: ## Python unit, golden and property tests (no network)
 	$(PY) -m pytest -q -c pipelines/pyproject.toml pipelines/tests

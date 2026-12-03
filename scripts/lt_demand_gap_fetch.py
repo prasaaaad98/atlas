@@ -12,6 +12,12 @@ ADR-E07 forbids interpolation. Run with the pipelines venv from the repo root.
          country-day, writes the supplement (only gap hours that pass) and a report into
          local_only/lt/demand-supplement/<raw dir name>/. Unresolved hours are listed, not filled.
 
+  operator-fetch  OWNER-RUN, network, no key: for hours ENTSO-E itself lacks, requests the grid operators'
+         open data (RTE eco2mix for FR, Energinet for DK; config/lt/demand_gaps.yaml operator_sources) into
+         local_only/lt/raw/operator-demand-gaps-<utc stamp>/ with receipts.
+  operator-build  offline: same overlap check per candidate in the configured order; writes
+         supplement-final.csv (ENTSO-E + operator hours) and report-final.json next to the ENTSO-E build.
+
 Data stays local (ENTSO-E data is not redistributed; local_only is gitignored).
 """
 import argparse
@@ -131,6 +137,115 @@ def build(args) -> int:
     return 0 if not unresolved and not integrity else 1
 
 
+def latest_entsoe_build():
+    """(supplement dir, report) of the latest ENTSO-E build; operator steps continue from it."""
+    out = max(OUT_ROOT.glob("entsoe-demand-gaps-*"), default=None)
+    if out is None or not (out / "report.json").exists():
+        raise ValueError("no ENTSO-E build report; run fetch and build first")
+    return out, json.loads((out / "report.json").read_text())
+
+
+def operator_requests(cfg, report):
+    from atlas_pipelines.lt import demand_operator as op
+
+    days = sorted({(u["country"], datetime.fromisoformat(u["utc"]).date()) for u in report["unresolved"]})
+    reqs = []
+    for c, d in days:
+        for cand in cfg.get("operator_sources", {}).get(c, []):
+            if cand["id"] not in op.SOURCES:
+                raise ValueError(f"unknown operator source {cand['id']!r}")
+            reqs.append((cand["id"], c, d))
+    return reqs
+
+
+def operator_fetch(args) -> int:
+    from atlas_pipelines.core.hashing import sha256_bytes
+    from atlas_pipelines.core.http import RateLimiter, http_get
+    from atlas_pipelines.core.markets import iso_utc
+    from atlas_pipelines.lt import demand_operator as op
+
+    cfg = yaml.safe_load((REPO / "config/lt/demand_gaps.yaml").read_text())
+    _, report = latest_entsoe_build()
+    reqs = operator_requests(cfg, report)
+    print(f"{len(report['unresolved'])} hours unresolved at ENTSO-E -> {len(reqs)} operator requests")
+    if args.dry_run:
+        for src, c, d in reqs:
+            url, params = op.request(src, d)
+            print(f"  {src} {c} {d}  {url} {params}")
+        return 0
+    out = RAW_ROOT / f"operator-demand-gaps-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    out.mkdir(parents=True, exist_ok=False)
+    limiter = RateLimiter(rpm=20)  # a handful of one-off requests; far below any published limit
+    failures = 0
+    for src, c, d in reqs:
+        url, params = op.request(src, d)
+        res = http_get(url, params, limiter=limiter)
+        print(f"{src} {c} {d}: {res.status} {res.outcome} {res.error_class or ''}")
+        name = f"{src}_{c}_{d.isoformat()}"
+        meta = {"source": src, "country": c, "utc_day": d.isoformat(), "url": res.url_redacted,
+                "http_status": res.status, "outcome": res.outcome, "error_class": res.error_class,
+                "detail": res.detail, "fetched_at": iso_utc(datetime.now(timezone.utc)), "code_version": op.CODE_VERSION}
+        if res.outcome != "unknown":
+            (out / f"{name}.json").write_bytes(res.body)
+            meta.update(sha256=sha256_bytes(res.body), bytes=len(res.body))
+        (out / f"{name}.meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        failures += res.outcome != "succeeded"
+    print(f"saved to {out}  (failed or unknown: {failures}); next: make lt-demand-gaps-operator-build")
+    return 0 if failures == 0 else 1
+
+
+def operator_build(args) -> int:
+    from datetime import timedelta
+
+    from atlas_pipelines.core.hashing import sha256_bytes
+    from atlas_pipelines.lt import demand_operator as op
+
+    cfg, _, load, _ = load_inputs()
+    entsoe_dir, report = latest_entsoe_build()
+    raw = args.raw_dir or max(RAW_ROOT.glob("operator-demand-gaps-*"), default=None)
+    if raw is None:
+        print("no local_only/lt/raw/operator-demand-gaps-* directory; run operator-fetch first")
+        return 2
+    docs, integrity = {}, []
+    for src, c, d in operator_requests(cfg, report):
+        body, meta_path = raw / f"{src}_{c}_{d.isoformat()}.json", raw / f"{src}_{c}_{d.isoformat()}.meta.json"
+        if not body.exists() or not meta_path.exists():
+            continue
+        meta, data = json.loads(meta_path.read_text()), body.read_bytes()
+        if meta.get("sha256") != sha256_bytes(data) or meta.get("outcome") != "succeeded":
+            integrity.append({"source": src, "country": c, "utc_day": d.isoformat(), "reason": "hash mismatch or not succeeded"})
+            continue
+        docs[(src, c, d)] = {"raw": data, "sha256": meta["sha256"], "file": body.relative_to(REPO).as_posix()}
+    archive_days = {}
+    for u in report["unresolved"]:
+        c, d = u["country"], datetime.fromisoformat(u["utc"]).date()
+        start = datetime(d.year, d.month, d.day)
+        rows_ = load.filter((load["utc"] >= start) & (load["utc"] < start + timedelta(days=1)))
+        archive_days[(c, d)] = dict(zip(rows_["utc"].to_list(), rows_[c].to_list()))
+    rows, still, checks = op.resolve(report["unresolved"], docs, archive_days, cfg)
+    with (entsoe_dir / "supplement.csv").open(newline="", encoding="utf-8") as f:
+        entsoe_rows = list(csv.DictReader(f))
+    fields = ["utc", "country", "load_mw", "source_file", "source_sha256", "method"]
+    with (entsoe_dir / "supplement-final.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        w.writerows(entsoe_rows)
+        for r in rows:
+            w.writerow({**r, "utc": r["utc"].strftime("%Y-%m-%d %H:%M:%S"), "load_mw": repr(r["load_mw"])})
+    final = {"code_version": op.CODE_VERSION, "entsoe_report": (entsoe_dir / "report.json").relative_to(REPO).as_posix(),
+             "operator_raw_dir": raw.relative_to(REPO).as_posix(), "gap_hours": report["gap_hours"],
+             "supplied_entsoe": len(entsoe_rows), "supplied_operator": len(rows),
+             "unresolved": still, "integrity_failures": integrity, "candidates": checks}
+    (entsoe_dir / "report-final.json").write_text(json.dumps(final, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    for r in checks:
+        ov = r.get("overlap") or {}
+        print(f"{r['source']} {r['country']} {r['utc_day']}: {r['result']}  compared={ov.get('hours_compared')} "
+              f"max_rel_diff={ov.get('max_rel_diff')}  absent={r.get('gap_hours_absent_in_source')}")
+    print(f"ENTSO-E {len(entsoe_rows)} + operators {len(rows)} of {report['gap_hours']} missing hours; "
+          f"unresolved {len(still)}; written to {entsoe_dir / 'supplement-final.csv'}")
+    return 0 if not still and not integrity else 1
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -138,9 +253,14 @@ def main():
     f.add_argument("--dry-run", action="store_true", help="list the requests without network")
     b = sub.add_parser("build", help="offline: overlap check and supplement file")
     b.add_argument("--raw-dir", type=Path)
+    of = sub.add_parser("operator-fetch", help="OWNER-RUN: RTE/Energinet data for hours ENTSO-E lacks")
+    of.add_argument("--dry-run", action="store_true", help="list the requests without network")
+    ob = sub.add_parser("operator-build", help="offline: overlap check, final supplement")
+    ob.add_argument("--raw-dir", type=Path)
     args = p.parse_args()
+    commands = {"fetch": fetch, "build": build, "operator-fetch": operator_fetch, "operator-build": operator_build}
     try:
-        return fetch(args) if args.cmd == "fetch" else build(args)
+        return commands[args.cmd](args)
     except (ValueError, OSError, KeyError) as exc:
         print(f"demand gap {args.cmd} failed: {exc}", file=sys.stderr)
         return 2
