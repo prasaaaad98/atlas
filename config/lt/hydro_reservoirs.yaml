@@ -1,0 +1,43 @@
+# LT hydro reservoirs: observed weekly filling (ENTSO-E 16.1.D, A72/A16) to steer PyPSA-Eur's
+# reservoir storage units in rolling-horizon solves (window start level + end-of-window target).
+# Read by atlas_pipelines.lt.hydro_reservoirs and scripts/lt_hydro_reservoir_fetch.py.
+# Design: docs/architecture/lt-e2-hydro-reservoirs.md; decision: ADR-E08.
+# Why: the full-year 2023 rolling-horizon run left every reservoir 0-4% full all year (no foresight
+# beyond 14 days, start level 0), which pushed SE3 winter prices +58..+81 EUR/MWh too high.
+# Invariant: observed values are used unchanged; a model zone with no usable observation keeps
+# upstream behaviour and is listed in the build report, never filled or borrowed from a neighbour.
+version: 1
+
+# Years requested (one request per area per calendar year; the platform's maximum span is one year).
+# 2015-2025: the history used for the normalising maximum plus the hindcast years 2023-2025.
+years: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+
+# Model bus (PyPSA-Eur bidding-zone clustering, TYNDP node names) -> ENTSO-E area (EIC from
+# entsoe-py 0.8.1 entsoe.mappings.Area in the pinned PyPSA env, read 2026-12-03).
+# Norway's TYNDP nodes: NOS1=NO1, NOS2=NO2, NOM1=NO3, NON1=NO4, NOS5=NO5 (the build report shows
+# model energy capacity next to the observed maximum per zone so the mapping can be checked).
+zones:
+  AT00AC: {area: AT, eic: 10YAT-APG------L}
+  BE00AC: {area: BE, eic: 10YBE----------2}
+  CH00AC: {area: CH, eic: 10YCH-SWISSGRIDZ}
+  CZ00AC: {area: CZ, eic: 10YCZ-CEPS-----N}
+  DE00AC: {area: DE_LU, eic: 10Y1001A1001A82H}
+  ES00AC: {area: ES, eic: 10YES-REE------0}
+  FI00AC: {area: FI, eic: 10YFI-1--------U}
+  FR00AC: {area: FR, eic: 10YFR-RTE------C}
+  PL00AC: {area: PL, eic: 10YPL-AREA-----S}
+  PT00AC: {area: PT, eic: 10YPT-REN------W}
+  NOS1AC: {area: NO_1, eic: 10YNO-1--------2}
+  NOS2AC: {area: NO_2, eic: 10YNO-2--------T}
+  NOM1AC: {area: NO_3, eic: 10YNO-3--------J}
+  NON1AC: {area: NO_4, eic: 10YNO-4--------9}
+  NOS5AC: {area: NO_5, eic: 10Y1001A1001A48H}
+  SE01AC: {area: SE_1, eic: 10Y1001A1001A44P}
+  SE02AC: {area: SE_2, eic: 10Y1001A1001A45N}
+  SE03AC: {area: SE_3, eic: 10Y1001A1001A46L}
+  SE04AC: {area: SE_4, eic: 10Y1001A1001A47J}
+
+# Country totals fetched only as a cross-check that the zone series add up (not used as input).
+cross_check:
+  'NO': {eic: 10YNO-0--------C, zones: [NOS1AC, NOS2AC, NOM1AC, NON1AC, NOS5AC]}
+  SE: {eic: 10YSE-1--------K, zones: [SE01AC, SE02AC, SE03AC, SE04AC]}
