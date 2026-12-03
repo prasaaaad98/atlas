@@ -6,9 +6,9 @@ zones: [DE_LU, ES, SE3]
 work_dir: local_only/lt
 model:
   repository: https://github.com/PyPSA/pypsa-eur
-  tag: v2026.09.0
-  commit: c8209014468dbb3bf43257f45d34abc6e3c8c898
-  installed: true   # pixi win-64 lock, --skip gurobi; upstream PR #2374 backported (local_only/lt/patches)
+  tag: v2026.11.1   # re-pinned 2026-12-03 (owner-approved); was v2026.09.0 c8209014
+  commit: ec79876d2b484fd1e65abc71835444c6bacb0874
+  installed: true   # pixi win-64 lock (559 pkgs, PyPSA 1.4.0, HiGHS 1.15.1), --skip gurobi; local patches: 0003 (upstream #2466), 0004 (Atlas-local, empty-stores TES constraint)
 milestone_years: [2027, 2030, 2035, 2040]
 scenario_names: [central, low, high]
 real_price_base_year: 2026

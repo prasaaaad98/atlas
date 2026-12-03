@@ -1,8 +1,8 @@
 # LT-E0 candidate PyPSA-Eur configuration for the first historical benchmark week.
 # Purpose: enumerate the exact inputs a real Atlas run would use (workflow input audit),
 # before any download or solve. It is a proposal: not a validated model and not market data.
-# Read by: local_only/lt/runs/run-pypsa.ps1 (dry run only, until the audit is accepted).
-# Invariant: no capacity expansion, no synthetic or filled demand, no AGPL shapes.
+# Read by: local_only/lt/runs/run-pypsa.ps1. Pinned PyPSA-Eur v2026.11.1 (ec79876d) + local patches 0003, 0004.
+# Invariant: no capacity expansion, no synthetic or filled demand; AGPL bidding-zone shapes internal only (ADR-E07).
 # Design: docs/architecture/lt-e0-benchmark-design.md (experiment order, step 2).
 
 run:
@@ -31,10 +31,10 @@ countries: [DE, LU, ES, SE, FR, NL, BE, PL, CZ, AT, CH, DK, 'NO', FI, PT]
 # One hourly winter week in the training year (hindcast split: train 2023).
 # 2023-01-16..22: zero demand gaps in all 15 countries in the upstream archive (owner
 # decision 2026-12-02; Jan 9-15 has 2 missing FR hours on Jan 12, never filled).
+# PyPSA-Eur >= v2026.11.1: end is an inclusive timestamp with a time (`inclusive` removed).
 snapshots:
-  start: "2023-01-16"
-  end: "2023-01-23"
-  inclusive: left
+  start: "2023-01-16 00:00"
+  end: "2023-01-22 23:00"
 
 electricity:
   # Historical dispatch: fleet is fixed, nothing may be built by the optimiser.
@@ -66,6 +66,7 @@ load:
     enable: false
   manual_adjustments: false
   supplement_synthetic: false
+  prefer_synthetic: false
 
 clustering:
   # Bidding-zone resolution. upstream build_bidding_zones uses the AGPL electricitymaps
