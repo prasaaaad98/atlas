@@ -10,6 +10,9 @@ Tasks (one pipeline per run in config/lt/benchmark.yaml; partition = first UTC d
            complete: expected hour count, every price finite, no load shedding.
   compare  hash-checked model prices + observed silver prices -> gold hourly metrics and daily
            spreads/battery margins (atlas_pipelines.lt.compare). Research diagnostics only.
+  evaluate per year and battery: revenue on model prices vs observed prices, reconciled with the
+           actual Phase C index (gold.sim_daily, perfect foresight) on the same days ->
+           gold.lt_hindcast_eval (the Phase E pass-rule input, ADR-E09).
 Invariant: nothing is filled or clipped; a failed check blocks the pointer from moving; hours whose
 model input was estimated (config `masked_hours`) are excluded from every metric, with their days.
 """
@@ -170,7 +173,50 @@ def compare_task(run: str, cfg: dict) -> TaskDef:
     return TaskDef("compare", run_fn, deps=("export",), asset_outputs=outputs)
 
 
+def evaluate_task(run: str, cfg: dict) -> TaskDef:
+    """E2 battery revenue: validation margins per year vs the actual Phase C index (ADR-E09)."""
+    s = slug(run)
+    output = f"gold.lt_hindcast_eval__{s}"
+
+    def read(ctx, asset: str, key: str) -> tuple[pl.DataFrame, str]:
+        p = ctx.resolve_input(asset, key)
+        if not p:
+            raise ValueError(f"missing {asset} {key}")
+        path = absolute_path(ctx.lake_root, p["uri"])
+        if sha256_file(path) != p["content_hash"]:
+            raise ValueError(f"hash mismatch {asset} {key}")
+        return pl.read_parquet(path), p["content_hash"]
+
+    def run_fn(ctx):
+        year = datetime.fromisoformat(cfg["first_utc"].replace("Z", "+00:00")).year
+        try:
+            daily, _ = read(ctx, f"gold.lt_validation_daily__{s}", ctx.partition_key)
+            frames, checks = [], []
+            for zone in cfg["zones"]:
+                # The index for the whole calendar year; a missing index day is an error, never skipped.
+                index, day = [], datetime(year, 1, 1).date()
+                while day.year == year:
+                    df, _ = read(ctx, f"gold.sim_daily__entsoe_{zone.lower()}", day.isoformat())
+                    index.append(df)
+                    day += timedelta(days=1)
+                rows, cks = compare.hindcast_eval(daily, pl.concat(index, how="diagonal_relaxed"), zone, year)
+                checks += [CheckResult(c.check_name, c.severity, c.passed, {"zone": zone, **c.metrics}) for c in cks]
+                frames.append(rows)
+        except (ValueError, OSError) as error:
+            return [], [CheckResult("inputs_valid", "blocking", False, {"error": str(error)})]
+        if not all(c.passed for c in checks if c.severity == "blocking"):
+            return [], checks
+        frame = pl.concat(frames).with_columns(pl.lit(run).alias("run"), pl.lit(compare.EVAL_VERSION).alias("method_version"))
+        target = attempt_dir(ctx.lake_root, "gold", output.split(".", 1)[1], "date", ctx.partition_key, ctx.attempt_id) / "part-0.parquet"
+        write_parquet_atomic(frame, target)
+        return [Materialization(output, ctx.partition_key, relative_uri(ctx.lake_root, target), frame.height,
+                                sha256_file(target), "lt-hindcast-eval-1", VERSION)], checks
+
+    return TaskDef("evaluate", run_fn, deps=("compare",), asset_outputs=(output,))
+
+
 def lt_benchmark_pipelines() -> list[Pipeline]:
-    return [Pipeline(f"lt_benchmark_{slug(run)}", "UTC", (export_task(run, cfg), compare_task(run, cfg)),
+    return [Pipeline(f"lt_benchmark_{slug(run)}", "UTC",
+                     (export_task(run, cfg), compare_task(run, cfg), evaluate_task(run, cfg)),
                      description="LT benchmark: export a solved PyPSA-Eur network and validate it against observed prices")
             for run, cfg in load_runs().items()]

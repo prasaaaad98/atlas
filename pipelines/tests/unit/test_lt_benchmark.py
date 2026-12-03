@@ -130,3 +130,65 @@ def test_missing_mask_file_blocks(tmp_path, week):
            "masked_hours": str(tmp_path / "absent.json")}
     mats, checks = B.compare_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", week))
     assert mats == [] and checks[0].check_name == "inputs_valid"
+
+
+# --- evaluate: hindcast battery revenue vs the real Phase C index (ADR-E09) ----------------------
+
+from atlas_pipelines.lt import compare as C  # noqa: E402
+
+
+def real_index_file(key):
+    files = sorted((LAKE / f"gold/sim_daily__entsoe_de_lu/date={key}").glob("attempt=*/part-0.parquet"))
+    if len(files) != 1:
+        pytest.skip("real Phase C index is local-only (absent or ambiguous partition)")
+    return files[0]
+
+
+@pytest.fixture
+def evaluated(tmp_path, week):
+    cfg = {"first_utc": "2023-01-16T00:00:00Z", "hours": 168, "zones": {"DE_LU": {"bus": "DE00"}}}
+    mats, _ = B.compare_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", week))
+    pointers = dict(week)
+    pointers["gold.lt_validation_daily__w", "2023-01-16"] = {"uri": mats[1].uri, "content_hash": mats[1].content_hash}
+    day = date(2023, 1, 1)
+    while day.year == 2023:
+        key = day.isoformat()
+        pointers["gold.sim_daily__entsoe_de_lu", key] = put(tmp_path, "gold.sim_daily__entsoe_de_lu", key, real_index_file(key))
+        day += timedelta(days=1)
+    return cfg, pointers, pl.read_parquet(absolute_path(str(tmp_path), mats[1].uri))
+
+
+def test_evaluate_reconciles_observed_side_with_the_real_index(tmp_path, evaluated):
+    cfg, pointers, _ = evaluated
+    mats, checks = B.evaluate_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", pointers))
+    assert all(c.passed for c in checks if c.severity == "blocking"), [c for c in checks if not c.passed]
+    df = pl.read_parquet(absolute_path(str(tmp_path), mats[0].uri))
+    m = {(r["spec_id"], r["metric"]): r["value"] for r in df.iter_rows(named=True)}
+    for spec in ("rep-1h-v1", "rep-2h-v1", "rep-4h-v1"):
+        assert m[spec, "days_compared"] == 6 and m[spec, "index_days"] == 365
+        assert m[spec, "revenue_observed_perfect_eur_per_mw"] == pytest.approx(m[spec, "index_revenue_same_days_eur_per_mw"], abs=0.06)
+        # "model" here is Spain's real prices relabelled (plumbing): the error is measured, not judged
+        assert m[spec, "revenue_error_model_vs_observed"] is not None
+    assert m[None, "daily_price_smape"] > 0
+
+
+def test_missing_index_day_blocks(tmp_path, evaluated):
+    cfg, pointers, _ = evaluated
+    del pointers["gold.sim_daily__entsoe_de_lu", "2023-05-01"]
+    mats, checks = B.evaluate_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", pointers))
+    assert mats == [] and checks[0].check_name == "inputs_valid" and "missing" in checks[0].metrics["error"]
+
+
+def test_index_without_a_compared_day_duplicates_or_mismatch_fail(evaluated):
+    _, _, daily = evaluated
+    index = pl.concat([pl.read_parquet(real_index_file((date(2023, 1, 15) + timedelta(days=i)).isoformat()))
+                       for i in range(9)], how="diagonal_relaxed")
+    ok = {c.check_name: c.passed for c in C.hindcast_eval(daily, index, "DE_LU", 2023)[1]}
+    assert ok == {"index_rows_unique": True, "index_reconciles": True}
+    gap = index.filter(pl.col("local_date") != date(2023, 1, 18))
+    assert not {c.check_name: c.passed for c in C.hindcast_eval(daily, gap, "DE_LU", 2023)[1]}["index_covers_compared_days"]
+    dup = pl.concat([index, index.filter(pl.col("local_date") == date(2023, 1, 18))])
+    assert not {c.check_name: c.passed for c in C.hindcast_eval(daily, dup, "DE_LU", 2023)[1]}["index_rows_unique"]
+    off = index.with_columns(pl.when((pl.col("local_date") == date(2023, 1, 18)) & (pl.col("foresight") == "perfect"))
+                             .then(pl.col("revenue") + 1).otherwise(pl.col("revenue")).alias("revenue"))
+    assert not {c.check_name: c.passed for c in C.hindcast_eval(daily, off, "DE_LU", 2023)[1]}["index_reconciles"]

@@ -174,3 +174,68 @@ def summarise(daily: pl.DataFrame) -> pl.DataFrame:
         .with_columns((pl.col("margin_model_decided") / pl.col("margin_perfect_observed")).alias("capture"),
                       (pl.col("margin_perfect_model") / pl.col("margin_perfect_observed")).alias("model_margin_ratio"))
         .sort("zone", "spec_id"))
+
+
+# --- hindcast battery revenue vs the Phase C index (E2, ADR-E09) ---------------------------------
+# Why: battery revenue is the pass rule of Phase E. The validation daily rows already hold the
+# simulator's margins on model and observed prices; this turns them into per-year metrics and
+# proves the observed side IS the published index (same simulator, same prices, same days), so a
+# model-vs-index error is not an artefact of a second revenue calculation.
+
+EVAL_VERSION = "lt-hindcast-eval-1"
+
+
+def hindcast_eval(daily: pl.DataFrame, index: pl.DataFrame, zone: str, year: int,
+                  tol_eur_per_day: float = 0.01) -> tuple[pl.DataFrame, list[CheckResult]]:
+    """daily: validation daily rows (compare.daily_rows) for one run. index: gold.sim_daily rows of
+    the zone for the calendar year (all foresights; perfect/actual is selected here).
+    Returns long rows (zone, year, spec_id, metric, value) and checks:
+    - index_rows_unique (blocking): one perfect/actual row per day and spec;
+    - index_covers_compared_days (blocking): every compared day has an index row (never filled);
+    - index_reconciles (blocking): observed-price revenue = index revenue on the same days, within
+      tol_eur_per_day x days (rounding only)."""
+    d = daily.filter((pl.col("zone") == zone) & (pl.col("local_date").dt.year() == year))
+    idx = index.filter((pl.col("foresight") == "perfect") & (pl.col("price_source") == "actual")
+                       & (pl.col("local_date").dt.year() == year))
+    dup = idx.group_by("local_date", "spec_id").len().filter(pl.col("len") > 1)
+    checks = [CheckResult("index_rows_unique", "blocking", dup.is_empty(),
+                          {"duplicates_first20": [str(r) for r in dup.head(20).rows()]})]
+    rows, recon = [], {}
+    for spec in sorted(set(d["spec_id"])):
+        ds = d.filter(pl.col("spec_id") == spec)
+        ix = idx.filter(pl.col("spec_id") == spec)
+        days = set(ds["local_date"])
+        have = set(ix["local_date"])
+        missing = sorted(days - have)
+        if missing:
+            checks.append(CheckResult("index_covers_compared_days", "blocking", False,
+                                      {"spec_id": spec, "missing_first20": [str(x) for x in missing[:20]],
+                                       "missing": len(missing)}))
+            continue
+        obs = float(ds["margin_perfect_observed"].sum())
+        mod = float(ds["margin_perfect_model"].sum())
+        dec = float(ds["margin_model_decided"].sum())
+        idx_same = float(ix.filter(pl.col("local_date").is_in(list(days)))["revenue"].sum())
+        recon[spec] = {"observed": round(obs, 4), "index": round(idx_same, 4), "days": len(days),
+                       "ok": abs(obs - idx_same) <= tol_eur_per_day * len(days)}
+        metrics = {
+            "days_compared": len(days), "index_days": ix.height, "days_excluded": ix.height - len(days),
+            "revenue_observed_perfect_eur_per_mw": obs, "revenue_model_perfect_eur_per_mw": mod,
+            "revenue_model_decided_eur_per_mw": dec, "index_revenue_same_days_eur_per_mw": idx_same,
+            "index_revenue_year_eur_per_mw": float(ix["revenue"].sum()),
+            "revenue_error_model_vs_observed": mod / obs - 1 if obs else None,
+            "capture_model_decided": dec / obs if obs else None,
+            "tb2_ratio_model_to_observed": float(ds["tb2_model"].mean() / ds["tb2_observed"].mean()),
+        }
+        rows += [{"zone": zone, "year": year, "spec_id": spec, "metric": k, "value": None if v is None else float(v)}
+                 for k, v in metrics.items()]
+    if d.is_empty():
+        checks.append(CheckResult("days_compared", "blocking", False, {"zone": zone, "year": year}))
+    checks.append(CheckResult("index_reconciles", "blocking", bool(recon) and all(v["ok"] for v in recon.values()), recon))
+    if not d.is_empty():
+        one = d.unique("local_date")
+        smape = (2 * (one["mean_model"] - one["mean_observed"]).abs()
+                 / (one["mean_model"].abs() + one["mean_observed"].abs())).mean()
+        rows.append({"zone": zone, "year": year, "spec_id": None, "metric": "daily_price_smape", "value": float(smape)})
+    return pl.DataFrame(rows, schema={"zone": pl.Utf8, "year": pl.Int32, "spec_id": pl.Utf8,
+                                      "metric": pl.Utf8, "value": pl.Float64}), checks
