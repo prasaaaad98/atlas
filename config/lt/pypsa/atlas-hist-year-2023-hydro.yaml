@@ -127,7 +127,7 @@ atlas:
   # units: first-window start level and each window's hand-off level (zone sum). Zones without
   # published data (BE, CZ, DE, PL) keep upstream behaviour. deviation_cost: price of missing a target,
   # above the 2023 observed 99.9th percentile hourly price in DE_LU/ES/SE3 (267/192/250 EUR/MWh);
-  # provisional, owner to confirm (ADR-E08).
+  # owner confirmed 2026-12-03 (ADR-E08).
   hydro_reservoir_targets:
     file: ../hydro-reservoirs/entsoe-hydro-reservoirs-20261203T081156Z/targets.csv
     deviation_cost_eur_per_mwh: 500

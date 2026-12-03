@@ -210,13 +210,17 @@ demo-lt-e0-inputs: ## Inspect verified local TYNDP inputs; incomplete draft JSON
 demo-lt-e0-carbon: ## Offline, internal monthly EUA proxy from owner-fetched EEX history
 	$(LT_PY) scripts/lt_e0_carbon.py
 
-.PHONY: lt-co2-file lt-demand-gaps-fetch lt-demand-gaps-build lt-demand-gaps-operator-fetch lt-demand-gaps-operator-build lt-demand-gaps-estimate lt-hydro-reservoirs-fetch lt-hydro-generation-fetch
+.PHONY: lt-co2-file lt-demand-gaps-fetch lt-demand-gaps-build lt-demand-gaps-operator-fetch lt-demand-gaps-operator-build lt-demand-gaps-estimate lt-hydro-reservoirs-fetch lt-hydro-generation-fetch lt-hydro-inflow-build
 lt-co2-file:   ## Offline: PyPSA-Eur hourly CO2 file from the verified EEX proxy (YEARS=2023)
 	$(LT_PY) scripts/lt_co2_price_file.py --years $(or $(YEARS),2023)
 lt-hydro-reservoirs-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E weekly reservoir filling 2015-2025 for the LT zones (DRY=1 lists only; ONLY=SE02AC:2016,... retries)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py fetch $(if $(DRY),--dry-run,) $(if $(ONLY),--only $(ONLY),)
 lt-hydro-generation-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E reservoir hydro generation (A75 B12) 2022-2025 for the LT zones (DRY=1 lists only; ONLY=... retries)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py fetch-generation $(if $(DRY),--dry-run,) $(if $(ONLY),--only $(ONLY),)
+lt-hydro-inflow-build: ## Offline: reservoir targets + implied weekly inflow (delta storage + B12 generation), then model-vs-observed monthly shape (NET=..., YEAR=2023)
+	$(PY) scripts/lt_hydro_reservoir_fetch.py build
+	$(PY) scripts/lt_hydro_reservoir_fetch.py build-inflow
+	$(LT_PY) scripts/lt_hydro_inflow_compare.py $(or $(NET),local_only/lt/pypsa-eur/results/atlas-hist-year-2023/networks/solved_2050.nc) $(or $(YEAR),2023)
 lt-demand-gaps-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E load for the days missing in PyPSA-Eur's 2023 demand (DRY=1 lists only)
 	$(PY) scripts/lt_demand_gap_fetch.py fetch $(if $(DRY),--dry-run,)
 lt-demand-gaps-build: ## Offline: overlap check + demand supplement from the latest fetch (never fills)

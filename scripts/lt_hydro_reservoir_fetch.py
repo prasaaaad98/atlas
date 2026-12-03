@@ -18,6 +18,11 @@ from the repo root.
          60 requests, about 1 minute plus download time; each response is up to a few MB). Saved
          unchanged with receipts into a new local_only/lt/raw/entsoe-hydro-generation-<utc stamp>/.
          Same --dry-run and --only options as fetch.
+  build-inflow  offline, after build and fetch-generation: hourly reservoir generation (complete
+         hours only) -> local-week MWh -> implied weekly inflow = change in stored energy + generation
+         - pumping, under both readings of the weekly value (level at week end / week start). Writes
+         inflow_weekly.csv, inflow_monthly.csv and inflow_report.json next to targets.csv. Weeks
+         without complete inputs are omitted and counted, never filled.
   build  offline: verifies each saved file against its SHA-256, parses local calendar weeks, merges
          years (a boundary week must agree), checks NO/SE zone sums against the country totals and
          writes local_only/lt/hydro-reservoirs/<newest raw dir>/targets.csv (zone, week, stored MWh,
@@ -126,15 +131,16 @@ def _fetch(args, reqs, dir_prefix, params, suffix, item) -> int:
     return 0
 
 
-def latest_responses(cfg: dict) -> tuple[list[Path], dict, list[dict]]:
+def latest_responses(cfg: dict, prefix: str = "entsoe-hydro-reservoirs", reqs=None,
+                     suffix: str = "A72_A16") -> tuple[list[Path], dict, list[dict]]:
     """Per (label, year): the newest saved response with outcome succeeded (HTTP 200: data or a
     no-data acknowledgement). Requests with none (network or server error) are returned as failures."""
-    dirs = sorted(RAW_ROOT.glob("entsoe-hydro-reservoirs-*"))
+    dirs = sorted(RAW_ROOT.glob(f"{prefix}-*"))
     if not dirs:
-        raise FileNotFoundError("no entsoe-hydro-reservoirs-* fetch directory; run fetch first")
+        raise FileNotFoundError(f"no {prefix}-* fetch directory; run the fetch first")
     chosen, failed = {}, []
-    for label, _, y in requests(cfg):
-        stem = f"{label}_{y}_A72_A16"
+    for label, _, y in (requests(cfg) if reqs is None else reqs):
+        stem = f"{label}_{y}_{suffix}"
         for d in reversed(dirs):
             meta_path = d / f"{stem}.meta.json"
             if not (meta_path.exists() and (d / f"{stem}.xml").exists()):
@@ -216,6 +222,106 @@ def build(args) -> int:
     return 1 if problems else 0
 
 
+def build_inflow(args) -> int:
+    """Implied weekly inflow per zone from the newest reservoir build (stored MWh per local week) and
+    the newest successful generation response per zone and year. See the module docstring."""
+    import csv
+    from collections import defaultdict
+    from datetime import timedelta
+    from atlas_pipelines.core.hashing import sha256_bytes
+
+    cfg = load_config()
+    g_cfg = cfg["generation"]
+    builds = sorted(d for d in OUT_ROOT.glob("entsoe-hydro-reservoirs-*") if (d / "targets.csv").exists())
+    if not builds:
+        print("no reservoir build (targets.csv); run build first")
+        return 1
+    out = builds[-1]
+    storage: dict[str, dict] = defaultdict(dict)
+    with open(out / "targets.csv", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            storage[r["zone"]][datetime.fromisoformat(r["week_start_utc"])] = float(r["stored_mwh"])
+    dirs, chosen, failed = latest_responses(cfg, "entsoe-hydro-generation", generation_requests(cfg),
+                                            f"A75_A16_{g_cfg['psr_type']}")
+    gen_docs, pump_docs, no_data, problems, incomplete = defaultdict(list), defaultdict(list), defaultdict(list), [], {}
+    for (zone, y), (path, meta) in sorted(chosen.items()):
+        raw = path.read_bytes()
+        if sha256_bytes(raw) != meta.get("sha256"):
+            print(f"SHA-256 mismatch, refusing to build: {path}")
+            return 1
+        r = h.parse_generation(raw, cfg["zones"][zone]["eic"], g_cfg["psr_type"])
+        if r.no_data:
+            no_data[zone].append(y)
+        elif r.problem:
+            problems.append({"zone": zone, "year": y, "file": str(path.relative_to(REPO)), "problem": r.problem})
+        else:
+            gen_docs[zone].append(r.generation)
+            if r.pumping:
+                pump_docs[zone].append(r.pumping)
+            incomplete[f"{zone}:{y}"] = len(r.incomplete)
+    weekly_rows, monthly_rows, zones_report = [], [], {}
+    for zone in g_cfg["zones"]:
+        tz = cfg["zones"][zone].get("week_tz", cfg["week_tz"])
+        if zone not in gen_docs or zone not in storage:
+            zones_report[zone] = {"used": False, "no_data_years": no_data.get(zone, []),
+                                  "reason": "no published generation" if zone not in gen_docs else "no stored-energy weeks"}
+            continue
+        hours, conflicts = h.merge_hours(gen_docs[zone])
+        pump_hours = h.merge_hours(pump_docs[zone])[0] if zone in pump_docs else None
+        lo, hi = min(hours), max(hours)
+        weeks = sorted(w for w in storage[zone] if lo - timedelta(days=8) <= w <= hi)
+        gw = h.weekly_energy(hours, weeks, tz)
+        pw = h.weekly_energy(pump_hours, weeks, tz) if pump_hours is not None else None
+        rep = {"used": True, "hour_conflicts_dropped": len(conflicts), "incomplete_hours": {
+            k: v for k, v in incomplete.items() if k.startswith(zone)}, "pumping_published": pw is not None,
+            "weeks_with_incomplete_generation": [w.isoformat() for w, v in gw.items() if v["mwh"] is None]}
+        for reading in ("end", "start"):
+            inflow = h.implied_inflow(storage[zone], gw, pw, tz, reading)
+            rep[f"negative_weeks_{reading}"] = sum(v < 0 for v in inflow.values())
+            for w, v in sorted(inflow.items()):
+                end = h._next_week(w, tz).replace(tzinfo=None)
+                weekly_rows.append({"zone": zone, "reading": reading, "week_start_utc": w.isoformat(),
+                                    "week_end_utc": end.isoformat(), "generation_mwh": round(gw[w]["mwh"], 3),
+                                    "pumping_mwh": round(pw[w]["mwh"], 3) if pw else "",
+                                    "implied_inflow_mwh": round(v, 3)})
+            # Monthly totals for comparing seasonal shape with the model: a week's inflow is shared
+            # over its hours in equal parts (an aggregation for shape only; weekly values stay as built).
+            # A month is reported only if every one of its hours lies in a computed week.
+            per_month, covered = defaultdict(float), defaultdict(int)
+            for w, v in inflow.items():
+                n = int((h._next_week(w, tz).replace(tzinfo=None) - w).total_seconds() // 3600)
+                for k in range(n):
+                    t = w + timedelta(hours=k)
+                    per_month[(t.year, t.month)] += v / n
+                    covered[(t.year, t.month)] += 1
+            for (y, m), v in sorted(per_month.items()):
+                nxt = datetime(y + (m == 12), m % 12 + 1, 1)
+                need = int((nxt - datetime(y, m, 1)).total_seconds() // 3600)
+                if covered[(y, m)] == need:
+                    monthly_rows.append({"zone": zone, "reading": reading, "year": y, "month": m,
+                                         "implied_inflow_mwh": round(v, 1)})
+        zones_report[zone] = rep
+    for name, rows in (("inflow_weekly.csv", weekly_rows), ("inflow_monthly.csv", monthly_rows)):
+        with open(out / name, "w", newline="", encoding="utf-8") as f:
+            wr = csv.DictWriter(f, fieldnames=list(rows[0]))
+            wr.writeheader()
+            wr.writerows(rows)
+    report = {"code_version": h.CODE_VERSION, "storage_from": str((out / "targets.csv").relative_to(REPO)),
+              "raw_dirs": [str(d.relative_to(REPO)) for d in dirs],
+              "files": {f"{k[0]}:{k[1]}": {"file": str(p.relative_to(REPO)), "sha256": m.get("sha256")}
+                        for k, (p, m) in sorted(chosen.items())},
+              "failed_requests": failed, "parse_problems": problems, "zones": zones_report,
+              "note": "implied inflow = delta stored energy + reservoir generation - pumping; spill unpublished, "
+                      "so a lower bound; both readings of the weekly value are reported"}
+    (out / "inflow_report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for zone, r in zones_report.items():
+        print(f"{zone}: used={r['used']} " + (f"negative weeks end/start={r['negative_weeks_end']}/{r['negative_weeks_start']} "
+              f"incomplete gen weeks={len(r['weeks_with_incomplete_generation'])}" if r["used"] else r["reason"]))
+    print(f"failed requests: {[(x['label'], x['year']) for x in failed]}; parse problems: {len(problems)}")
+    print(f"wrote {out / 'inflow_weekly.csv'} ({len(weekly_rows)} rows), inflow_monthly.csv, inflow_report.json")
+    return 1 if problems else 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -226,8 +332,10 @@ def main():
     g.add_argument("--dry-run", action="store_true", help="list the requests without network")
     g.add_argument("--only", help="comma-separated label:year requests to (re)fetch, e.g. SE03AC:2023")
     sub.add_parser("build")
+    sub.add_parser("build-inflow")
     args = p.parse_args()
-    return {"fetch": fetch, "fetch-generation": fetch_generation, "build": build}[args.cmd](args)
+    return {"fetch": fetch, "fetch-generation": fetch_generation, "build": build,
+            "build-inflow": build_inflow}[args.cmd](args)
 
 
 if __name__ == "__main__":

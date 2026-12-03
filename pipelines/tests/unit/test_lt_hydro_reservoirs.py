@@ -130,3 +130,90 @@ def test_generation_request_is_reservoir_hydro_for_one_zone_and_year():
     assert g["psr_type"] == "B12" and set(g["zones"]) <= set(CFG["zones"])
     # only zones that publish reservoir filling (BE, CZ, DE_LU, PL do not)
     assert not set(g["zones"]) & {"BE00AC", "CZ00AC", "DE00AC", "PL00AC"}
+
+
+# --- reservoir generation A75 B12 (real saved documents, owner-run fetch 2026-12-03) ----------
+
+needs_gen = pytest.mark.skipif(not (FX / "SE03AC_2023_A75_A16_B12.xml").exists(),
+                               reason="ENTSO-E fixtures are local-only")
+
+
+def gen_doc(zone, year):
+    return (FX / f"{zone}_{year}_A75_A16_B12.xml").read_bytes()
+
+
+def gen(zone, year):
+    return h.parse_generation(gen_doc(zone, year), EIC[zone], "B12")
+
+
+@needs_gen
+def test_hourly_document_gives_one_complete_year_of_hours():
+    g = gen("SE03AC", 2023)
+    assert g.problem is None and g.incomplete == () and len(g.generation) == 8760
+    assert g.generation[datetime(2023, 1, 1, 0)] == 502.49          # first point of the real document (MW x 1 h)
+
+
+@needs_gen
+def test_quarter_hours_are_summed_to_mwh_and_mixed_resolutions_join():
+    at = gen("AT00AC", 2023)                                         # PT15M all year
+    assert at.generation[datetime(2023, 1, 1, 0)] == pytest.approx((63.2 + 73.6 + 69.2 + 70.8) / 4)
+    se = gen("SE03AC", 2025)                                         # PT60M to 2025-12-01 23:00, then PT15M
+    assert se.problem is None and len(se.generation) == 8760 and se.incomplete == ()
+    assert se.generation[datetime(2025, 12, 1, 23)] == pytest.approx((1234.074 + 1211.29 + 1171.293 + 1170.624) / 4)
+
+
+@needs_gen
+def test_consumption_series_is_pumping_not_generation():
+    at = gen("AT00AC", 2023)                                         # outBiddingZone series = consumption
+    assert len(at.pumping) == 8760 and at.generation[datetime(2023, 1, 1)] == pytest.approx(69.2)
+    assert gen("SE03AC", 2023).pumping == {}
+
+
+@needs_gen
+def test_partly_published_hours_and_absent_hours_stay_missing():
+    es = gen("ES00AC", 2023)                                         # real: some quarter hours not published
+    assert datetime(2023, 10, 1, 6) in es.incomplete and datetime(2023, 10, 1, 6) not in es.generation
+    fr = gen("FR00AC", 2022)                                         # real: 58 hours in no Period at all
+    assert datetime(2022, 1, 16, 3) not in fr.generation and len(fr.generation) == 8760 - 58
+    weeks = h.weekly_energy(fr.generation, [datetime(2022, 1, 9, 23), datetime(2022, 1, 2, 23)], CET)
+    assert weeks[datetime(2022, 1, 9, 23)] == {"mwh": None, "hours": 167, "expected": 168}
+    assert weeks[datetime(2022, 1, 2, 23)]["mwh"] is not None
+
+
+@needs_gen
+def test_refusals_no_data_domain_unit_type_and_double_coverage():
+    fi = gen("FI00AC", 2023)
+    assert fi.no_data and fi.generation == {}
+    assert "other domain" in h.parse_generation(gen_doc("SE03AC", 2023), EIC["SE04AC"], "B12").problem
+    assert "psrType" in h.parse_generation(gen_doc("SE03AC", 2023), EIC["SE03AC"], "B11").problem
+    raw = gen_doc("SE03AC", 2023)
+    assert "unit" in h.parse_generation(raw.replace(b">MAW<", b">MWH<"), EIC["SE03AC"], "B12").problem
+    a, b = raw.index(b"<TimeSeries>"), raw.index(b"</TimeSeries>") + len(b"</TimeSeries>")
+    twice = raw[:b] + raw[a:b] + raw[b:]                             # same series sent twice
+    assert "covered more than once" in h.parse_generation(twice, EIC["SE03AC"], "B12").problem
+
+
+@needs_gen
+def test_weekly_energy_follows_local_weeks_across_dst():
+    g = gen("SE03AC", 2023).generation
+    dst = datetime(2023, 3, 19, 23)                                  # 167-hour week (CET -> CEST)
+    w = h.weekly_energy(g, [dst], CET)[dst]
+    assert w["expected"] == 167 and w["hours"] == 167
+    assert w["mwh"] == pytest.approx(sum(g[dst + timedelta(hours=k)] for k in range(167)))
+
+
+@needs_gen
+def test_implied_inflow_is_storage_change_plus_generation_and_skips_gaps():
+    s = h.parse_weekly(doc("SE03AC", 2023), EIC["SE03AC"], CET).values
+    weeks = sorted(s)
+    g = h.weekly_energy(gen("SE03AC", 2023).generation, weeks, CET)
+    end = h.implied_inflow(s, g, None, CET, "end")
+    start = h.implied_inflow(s, g, None, CET, "start")
+    w0, w1 = weeks[1], weeks[2]
+    assert end[w1] == pytest.approx(s[w1] - s[w0] + g[w1]["mwh"])
+    assert start[w0] == pytest.approx(s[w1] - s[w0] + g[w0]["mwh"])
+    assert weeks[0] not in end                                        # first week: no earlier level / 2022 hours
+    g[w1] = {"mwh": None, "hours": 100, "expected": 168}
+    assert w1 not in h.implied_inflow(s, g, None, CET, "end")         # incomplete generation: omitted, not filled
+    with pytest.raises(ValueError):
+        h.implied_inflow(s, g, None, CET, "middle")

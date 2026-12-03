@@ -50,6 +50,7 @@ cross_check:
 # change it gives the inflow implied by observations (inflow ~ delta storage + reservoir generation;
 # spill is not published, so the implied value is a lower bound). Design: lt-e2-hydro-reservoirs.md.
 # Years: the hindcast years plus 2022 for the first week's boundary. One request per zone and year.
+# FI00AC answered "no matching data" for all four years (fetch 2026-12-03): FI keeps upstream inflow.
 generation:
   psr_type: B12
   years: [2022, 2023, 2024, 2025]

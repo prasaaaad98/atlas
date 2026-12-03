@@ -181,3 +181,128 @@ def fractions(values: dict[datetime, float]) -> tuple[dict[datetime, float], flo
     if peak <= 0:
         raise ValueError("maximum observed stored energy is not positive")
     return {w: v / peak for w, v in values.items()}, peak, peak_week
+
+
+# --- observed reservoir generation (16.1.B&C, A75/A16, psrType B12) -------------------------
+# Why: the model's reservoir inflow has the wrong seasonal shape for the Nordics (ADR-E08, known
+# limitation). Observed level change plus observed reservoir generation gives the inflow implied by
+# observations. Invariant: hours are counted only when all 60 minutes are published; a week's energy
+# exists only when every hour of the local week does; nothing is filled.
+
+from atlas_pipelines.sources.entsoe import load as entsoe_load  # noqa: E402
+
+
+@dataclass(frozen=True)
+class Hourly:
+    """Observed energy (MWh) per complete UTC hour (naive) for one zone and production type.
+    pumping: the zone's consumption series for the same type (pumping into reservoirs), if published.
+    incomplete: hours the document touches without covering all 60 minutes (not in the dicts)."""
+    generation: dict[datetime, float]
+    pumping: dict[datetime, float]
+    incomplete: tuple[datetime, ...] = ()
+    problem: str | None = None
+    no_data: bool = False
+
+
+def parse_generation(raw: bytes, eic: str, psr_type: str) -> Hourly:
+    """A75/A16 document for one psrType -> hourly MWh. Series direction per the ENTSO-E guide:
+    inBiddingZone_Domain = generation, outBiddingZone_Domain = consumption (pumping). Unit MAW is
+    average MW over each interval, so energy = MW x interval length. Mixed resolutions (PT15M and
+    PT60M in one year) are summed per hour; an hour covered more than once is refused."""
+    try:
+        doc = entsoe_load.parse_document(raw)
+    except da.ParseError as e:
+        return Hourly({}, {}, problem=str(e))
+    if isinstance(doc, da.Acknowledgement):
+        return Hourly({}, {}, problem=None if doc.no_data else f"acknowledgement {doc.code}: {doc.text}",
+                      no_data=doc.no_data)
+    if (doc.doc_type, doc.process_type) != ("A75", "A16"):
+        return Hourly({}, {}, problem=f"unexpected document {doc.doc_type}/{doc.process_type}")
+    energy: dict[str, dict[datetime, float]] = {"generation": {}, "pumping": {}}
+    minutes: dict[str, dict[datetime, int]] = {"generation": {}, "pumping": {}}
+    for s in doc.series:
+        if s.psr_type != psr_type:
+            return Hourly({}, {}, problem=f"series for psrType {s.psr_type!r}, expected {psr_type}")
+        if s.in_eic == eic and s.zone_eic is None:
+            kind = "generation"
+        elif s.zone_eic == eic and s.in_eic is None:
+            kind = "pumping"
+        else:
+            return Hourly({}, {}, problem=f"series for other domain in={s.in_eic} out={s.zone_eic}")
+        if s.unit != "MAW":
+            return Hourly({}, {}, problem=f"unit {s.unit!r}, expected MAW")
+        for p in s.periods:
+            if p.minutes > 60 or 60 % p.minutes:
+                return Hourly({}, {}, problem=f"resolution PT{p.minutes}M does not divide an hour")
+            try:
+                intervals = da.expand(p, s.curve_type)
+            except da.ParseError as e:
+                return Hourly({}, {}, problem=f"bad period: {e}")
+            for _, start, _, mw in intervals:
+                if mw != mw:  # NaN
+                    return Hourly({}, {}, problem=f"non-numeric quantity at {start}")
+                hour = start.astimezone(timezone.utc).replace(tzinfo=None, minute=0)
+                energy[kind][hour] = energy[kind].get(hour, 0.0) + mw * p.minutes / 60
+                minutes[kind][hour] = minutes[kind].get(hour, 0) + p.minutes
+    for kind, m in minutes.items():
+        over = [t for t, v in m.items() if v > 60]
+        if over:
+            return Hourly({}, {}, problem=f"{kind}: hour {min(over)} covered more than once ({len(over)} hours)")
+    complete = {k: {t: e for t, e in energy[k].items() if minutes[k][t] == 60} for k in energy}
+    incomplete = tuple(sorted(t for t, v in minutes["generation"].items() if v != 60))
+    if not complete["generation"] and not incomplete:
+        return Hourly({}, {}, problem="document has no generation series")
+    return Hourly(complete["generation"], complete["pumping"], incomplete)
+
+
+def merge_hours(docs: list[dict[datetime, float]]) -> tuple[dict[datetime, float], list[datetime]]:
+    """One value per hour across yearly documents; an hour in two documents with different values is
+    dropped and reported (yearly UTC documents should not overlap at all)."""
+    out: dict[datetime, float] = {}
+    bad: set[datetime] = set()
+    for d in docs:
+        for t, v in d.items():
+            if t in out and out[t] != v:
+                bad.add(t)
+            out.setdefault(t, v)
+    for t in bad:
+        out.pop(t)
+    return out, sorted(bad)
+
+
+def weekly_energy(hourly: dict[datetime, float], weeks: list[datetime], tz: str) -> dict[datetime, dict]:
+    """Per local week (start naive UTC): MWh only if every hour of the week is published (167, 168
+    or 169 hours across DST), else None, with the hour count so a gap is visible."""
+    out = {}
+    for w in weeks:
+        end = _next_week(w, tz).replace(tzinfo=None)
+        n = int((end - w).total_seconds() // 3600)
+        vals = [hourly.get(w + timedelta(hours=k)) for k in range(n)]
+        present = [v for v in vals if v is not None]
+        out[w] = {"mwh": sum(present) if len(present) == n else None, "hours": len(present), "expected": n}
+    return out
+
+
+def implied_inflow(storage: dict[datetime, float], gen: dict[datetime, dict], pump: dict[datetime, dict] | None,
+                   tz: str, reading: str) -> dict[datetime, float]:
+    """Weekly inflow implied by observations: change in stored energy + reservoir generation
+    - pumping (where the zone publishes pumping). Spill is not published and pumping is electrical
+    energy (more than the energy stored), so this is a lower bound on natural inflow.
+    `reading` says which instant a weekly 16.1.D value describes, which ENTSO-E's item definition
+    leaves open: "end" = level at the end of its week (inflow of week w+1 = S[w+1] - S[w] + G[w+1]),
+    "start" = level at its start (inflow of week w = S[w+1] - S[w] + G[w]). Both are computed and
+    the number of negative weeks is reported; a week without complete inputs is omitted."""
+    if reading not in ("end", "start"):
+        raise ValueError(f"reading {reading!r}")
+    out = {}
+    for w in sorted(storage):
+        nxt = _next_week(w, tz).replace(tzinfo=None)
+        if nxt not in storage:
+            continue
+        week = nxt if reading == "end" else w
+        g = gen.get(week, {}).get("mwh")
+        p = (pump or {}).get(week, {}).get("mwh", 0.0) if pump else 0.0
+        if g is None or p is None:
+            continue
+        out[week] = storage[nxt] - storage[w] + g - p
+    return out
