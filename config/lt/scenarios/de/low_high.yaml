@@ -1,0 +1,18 @@
+# E4 DRAFT (not executable): Germany low/high battery-revenue stress cases as ONE-LEVER-AT-A-TIME
+# changes around central (docs/architecture/lt-e0-scenario-levers.md). Directions only; every
+# magnitude is PENDING an owner decision and a sourced basis (e.g. a TYNDP economic variant,
+# Annex IX), never a number chosen here. Labels are stress intentions, not a promised ordering of
+# battery revenue: realised low/central/high revenue is reported as it comes out, reversals included.
+version: 1
+status: draft
+zone: DE_LU
+cases:
+  low_revenue_stress:
+    battery_fleet: faster buildout        # magnitude PENDING
+    gas_and_co2: lower thermal cost       # magnitude PENDING (candidate source: Annex IX economic variants)
+    demand: lower                         # magnitude PENDING
+  high_revenue_stress:
+    battery_fleet: slower buildout
+    gas_and_co2: higher thermal cost
+    demand: higher
+held_at_central: [solar, wind, interconnection, thermal retirement, hydro]   # varied separately in E6

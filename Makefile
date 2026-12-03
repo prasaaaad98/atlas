@@ -442,3 +442,5 @@ lt-calibrate-fit: ## Offline: fit E3 calibration candidates on a hindcast run's 
 	$(PY) scripts/lt_calibrate.py fit --run $(or $(RUN),atlas-hist-year-2023)
 lt-calibrate-score: ## Offline: score candidates on RUN for YEAR (IN_SAMPLE=1 for a fit year; FIT_RUN=.. to apply another run's fit)
 	$(PY) scripts/lt_calibrate.py score --run $(RUN) --year $(YEAR) $(if $(IN_SAMPLE),--in-sample,) $(if $(FIT_RUN),--fit-run $(FIT_RUN),)
+lt-e4-de-draft: ## Offline: extract Germany (DE00+LUG1) TYNDP 2026 NT inputs with source cells (draft, local_only)
+	$(LT_PY) scripts/lt_e4_de_draft.py

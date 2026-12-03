@@ -1,0 +1,28 @@
+# E4 DRAFT (not executable): Germany central scenario. Values are NOT in this file: they come from
+# the hash-verified TYNDP 2026 batch via `make lt-e4-de-draft` (local_only/lt/scenario-drafts/
+# e4-de-nt-<date>.json, every value with workbook member, sheet and cell). ADR-E05: no invented values.
+# Attribution: TYNDP 2026 Scenarios (ENTSO-E/ENTSOG), CC BY 4.0. Scope: ADR-E09 (DE_LU).
+version: 1
+status: draft
+zone: DE_LU
+nodes: [DE00, LUG1]               # aggregation to DE_LU: OWNER DECISION (sum of both nodes proposed)
+milestones: [2027, 2030, 2035, 2040]
+source:
+  scenario: TYNDP 2026 National Trends (June 2026 draft edition)
+  currency_basis: real 2024 EUR      # conversion to real 2026 EUR: versioned artefact, PENDING (ADR-E05)
+levers:
+  solar_pv_gw:        {from: "PEMMDB <node> Solar: Installed capacities Photovoltaic (GW)"}
+  wind_onshore_gw:    {from: "PEMMDB <node> Wind: Onshore wind Total (GW)"}
+  wind_offshore_gw:   {from: "PEMMDB <node> Wind: Offshore wind Total (GW)"}
+  thermal_mw_by_fuel: {from: "PEMMDB <node> Thermal: Net generating capacity (MW), summed per fuel block"}
+  battery_utility:    {from: "PEMMDB <node> Battery: Battery Utility Scale (MW, MWh)", note: "merchant share PENDING"}
+  battery_residential: {from: "PEMMDB <node> Battery: Battery Residential (MW, MWh)", note: "behind the meter; treatment PENDING"}
+  fuel_prices:        {from: "Fuel_CO2_Prices NT: Natural Gas, Hard coal, Lignite G2 (EUR/net GJ)"}
+  co2_price:          {from: "Fuel_CO2_Prices NT: CO2 price (EUR/t)"}
+  demand:             {from: PENDING, note: "TYNDP demand series are not in the approved batch"}
+  hydro_and_interconnectors: {from: PENDING, note: "not extracted yet"}
+pending:
+  - "2027: no TYNDP source year; method (e.g. path from the 2025 hindcast fleet to 2030) is an owner decision"
+  - demand series download (owner approval)
+  - real 2024 -> 2026 EUR conversion
+  - weather years (three, labelled sensitivities; ADR-E05)
