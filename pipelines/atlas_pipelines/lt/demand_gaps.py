@@ -140,6 +140,39 @@ def overlap_check(fetched: dict, archive_day: dict, gap_hours: set, tol: float, 
             "over_tolerance": [h.isoformat() for h, r in zip(both, rel) if r > tol][:10]}
 
 
+def interpolate_short_runs(series: dict, missing: list, max_run: int) -> tuple[dict, list[dict]]:
+    """OWNER EXCEPTION (config `estimate`): linear interpolation for runs of <= max_run missing hours.
+
+    series: naive utc hour -> MW or None for one country (observed archive + observed supplement).
+    Returns ({hour: estimate}, [unresolved {utc, reason}]). Each estimate lies on the straight line
+    between the nearest observed hour before and after the run; an observed value is never changed.
+    """
+    estimates, unresolved = {}, []
+    todo = sorted(set(missing))
+    i = 0
+    while i < len(todo):
+        run = [todo[i]]
+        while i + len(run) < len(todo) and todo[i + len(run)] == run[-1] + timedelta(hours=1):
+            run.append(todo[i + len(run)])
+        i += len(run)
+        if any(series.get(h) is not None for h in run):
+            raise ValueError(f"refusing to estimate an observed hour in {run[0].isoformat()}..")
+        before, after = run[0] - timedelta(hours=1), run[-1] + timedelta(hours=1)
+        a, b = series.get(before), series.get(after)
+        if len(run) > max_run:
+            why = f"run of {len(run)} h exceeds max_run_hours {max_run}"
+        elif a is None or b is None:
+            why = "no observed neighbour on both sides"
+        else:
+            why = None
+            n = len(run) + 1
+            for k, h in enumerate(run, start=1):
+                estimates[h] = a + (b - a) * k / n
+        if why:
+            unresolved += [{"utc": h.isoformat(), "reason": why} for h in run]
+    return estimates, unresolved
+
+
 def build_supplement(gaps, docs: dict, archive: pl.DataFrame, cfg: dict) -> tuple[list[dict], list[dict], list[dict]]:
     """docs: (country, day) -> {"raw": bytes, "sha256": str, "file": str} or missing.
     Returns (supplement rows, unresolved gap hours with reasons, per-request check records)."""

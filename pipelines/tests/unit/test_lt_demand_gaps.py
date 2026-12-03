@@ -135,3 +135,29 @@ def test_zero_is_missing_and_lower_priority_archive_fills_it():
     assert g.find_gaps(alone, ["DE"]) == [("DE", t)] + [x for x in g.find_gaps(alone, ["DE"]) if x[1] != t]
     neighbour = alone.filter(pl.col("utc") == t + timedelta(hours=1))["DE"][0]
     assert neighbour == e.filter(pl.col("utc") == t + timedelta(hours=1))["DE"][0]   # nothing interpolated
+
+
+@needs_archive
+def test_owner_exception_interpolates_only_short_runs_between_observed_hours():
+    # Real 2023 FR archive; blank real observed hours to create runs of 1, 2 and 3 hours.
+    fr = g.read_archive(str(REPO / CFG["archive"]["entsoe"]), ["FR"], 2023)
+    series = dict(zip(fr["utc"].to_list(), fr["FR"].to_list()))
+    t = datetime(2023, 2, 7, 6)
+    real = {h: series[h] for h in (t + timedelta(hours=k) for k in range(-1, 8))}
+    assert all(v is not None for v in real.values())
+    one, two = [t], [t + timedelta(hours=3), t + timedelta(hours=4)]
+    three = [t + timedelta(hours=k) for k in (8, 9, 10)]
+    blank = {**series, **{h: None for h in one + two + three}}
+    est, unresolved = g.interpolate_short_runs(blank, one + two + three, 2)
+    a, b = real[t - timedelta(hours=1)], real[t + timedelta(hours=1)]
+    assert est[t] == pytest.approx(a + (b - a) / 2)
+    a, b = real[t + timedelta(hours=2)], real[t + timedelta(hours=5)]
+    assert est[two[0]] == pytest.approx(a + (b - a) / 3) and est[two[1]] == pytest.approx(a + 2 * (b - a) / 3)
+    assert set(est) == set(one + two)                                       # 3-hour run refused
+    assert {u["utc"] for u in unresolved} == {h.isoformat() for h in three}
+    assert all("exceeds" in u["reason"] for u in unresolved)
+    with pytest.raises(ValueError, match="observed"):
+        g.interpolate_short_runs(series, [t], 2)                              # never overwrite observed
+    first = datetime(2023, 1, 1)
+    est, unresolved = g.interpolate_short_runs({**series, first: None}, [first], 2)
+    assert est == {} and "neighbour" in unresolved[0]["reason"]             # year edge: no left neighbour

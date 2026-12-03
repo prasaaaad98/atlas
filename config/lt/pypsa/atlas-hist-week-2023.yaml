@@ -50,8 +50,9 @@ electricity:
   estimate_renewable_capacities:
     year: 2023
 
-# A 2023 week needs 2023 weather (upstream default cutout is 2013). Prebuilt upstream
-# archive europe-2023-sarah3-era5.nc, 6.59 GB: download NOT yet approved (audit finding).
+# 2023 weather (upstream default cutout is 2013): prebuilt upstream archive
+# europe-2023-sarah3-era5.nc, 6,594,259,281 bytes, downloaded 2026-12-02 (owner-approved) with
+# SHA256 receipt; covers all 8,760 hours of 2023.
 atlite:
   default_cutout: europe-2023-sarah3-era5
 

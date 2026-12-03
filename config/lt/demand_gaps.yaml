@@ -57,3 +57,12 @@ operator_sources:
     - id: energinet_productionconsumptionsettlement
       licence: CC-BY 4.0 (Source - Energinet, www.energidataservice.dk), https://www.energidataservice.dk/terms-and-conditions
       hourly: GrossConsumptionMWh DK1 + DK2; both areas required
+
+# OWNER EXCEPTION (2026-12-03, option b; ADR-E07 addendum): hours still missing after ENTSO-E and the
+# operators are estimated by linear interpolation between the nearest observed hours on each side,
+# only for runs of at most max_run_hours, only as model input, flagged `estimated`, and listed in
+# masked_hours.json so every validation metric excludes them. Longer runs or a missing neighbour
+# stay missing (the run then fails). Not applicable to silver/gold data or published numbers.
+estimate:
+  method: linear
+  max_run_hours: 2

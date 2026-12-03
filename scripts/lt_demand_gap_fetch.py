@@ -17,6 +17,9 @@ ADR-E07 forbids interpolation. Run with the pipelines venv from the repo root.
          local_only/lt/raw/operator-demand-gaps-<utc stamp>/ with receipts.
   operator-build  offline: same overlap check per candidate in the configured order; writes
          supplement-final.csv (ENTSO-E + operator hours) and report-final.json next to the ENTSO-E build.
+  estimate  offline, OWNER EXCEPTION (2026-12-03, option b): linear interpolation, flagged `estimated`,
+         for remaining runs of <= estimate.max_run_hours; writes supplement-complete.csv and
+         masked_hours.json (validation must exclude those hours).
 
 Data stays local (ENTSO-E data is not redistributed; local_only is gitignored).
 """
@@ -246,6 +249,59 @@ def operator_build(args) -> int:
     return 0 if not still and not integrity else 1
 
 
+def estimate(args) -> int:
+    """OWNER EXCEPTION (option b): flagged linear interpolation for what is still missing."""
+    from collections import defaultdict
+
+    cfg, _, load, gaps = load_inputs()
+    est_cfg = cfg.get("estimate") or {}
+    if est_cfg.get("method") != "linear" or not isinstance(est_cfg.get("max_run_hours"), int):
+        raise ValueError("config/lt/demand_gaps.yaml estimate: needs method linear and an integer max_run_hours")
+    entsoe_dir, _ = latest_entsoe_build()
+    final_path = entsoe_dir / "report-final.json"
+    if not final_path.exists():
+        raise ValueError("no report-final.json; run operator-build first")
+    final = json.loads(final_path.read_text())
+    with (entsoe_dir / "supplement-final.csv").open(newline="", encoding="utf-8") as f:
+        observed = list(csv.DictReader(f))
+    gap_set = {(c, t) for c, t in gaps}
+    for r in observed:   # the observed supplement may only cover archive gaps
+        if (r["country"], datetime.fromisoformat(r["utc"])) not in gap_set:
+            raise ValueError(f"supplement row {r['country']} {r['utc']} is not an archive gap")
+    by_country = defaultdict(list)
+    for u in final["unresolved"]:
+        by_country[u["country"]].append(datetime.fromisoformat(u["utc"]))
+    rows, still = [], []
+    for c, hours in sorted(by_country.items()):
+        series = dict(zip(load["utc"].to_list(), load[c].to_list()))
+        for r in observed:
+            if r["country"] == c:
+                series[datetime.fromisoformat(r["utc"])] = float(r["load_mw"])
+        est, unresolved = g.interpolate_short_runs(series, hours, est_cfg["max_run_hours"])
+        for h, v in sorted(est.items()):
+            rows.append({"utc": h.strftime("%Y-%m-%d %H:%M:%S"), "country": c, "load_mw": repr(v), "source_file": "",
+                         "source_sha256": "", "method": f"ESTIMATED linear interpolation between observed neighbours "
+                                                        f"(owner exception 2026-12-03, max run {est_cfg['max_run_hours']} h)",
+                         "kind": "estimated"})
+        still += [{**u, "country": c} for u in unresolved]
+    fields = ["utc", "country", "load_mw", "source_file", "source_sha256", "method", "kind"]
+    with (entsoe_dir / "supplement-complete.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        w.writerows({**r, "kind": "observed"} for r in observed)
+        w.writerows(rows)
+    masked = {"reason": "demand input estimated (owner exception 2026-12-03); exclude from every validation metric",
+              "hours_utc": [{"country": r["country"], "utc": r["utc"]} for r in rows]}
+    (entsoe_dir / "masked_hours.json").write_text(json.dumps(masked, indent=2) + "\n", encoding="utf-8")
+    for r in rows:
+        print(f"ESTIMATED {r['country']} {r['utc']} {float(r['load_mw']):.1f} MW")
+    print(f"observed {len(observed)} + estimated {len(rows)} of {len(gaps)} missing hours; unresolved {len(still)}; "
+          f"written to {entsoe_dir / 'supplement-complete.csv'}")
+    for u in still:
+        print(f"UNRESOLVED {u['country']} {u['utc']}: {u['reason']}")
+    return 0 if not still and len(observed) + len(rows) == len(gaps) else 1
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -257,8 +313,9 @@ def main():
     of.add_argument("--dry-run", action="store_true", help="list the requests without network")
     ob = sub.add_parser("operator-build", help="offline: overlap check, final supplement")
     ob.add_argument("--raw-dir", type=Path)
+    sub.add_parser("estimate", help="offline, OWNER EXCEPTION: flagged linear interpolation for runs <= 2 h")
     args = p.parse_args()
-    commands = {"fetch": fetch, "build": build, "operator-fetch": operator_fetch, "operator-build": operator_build}
+    commands = {"fetch": fetch, "build": build, "operator-fetch": operator_fetch, "operator-build": operator_build, "estimate": estimate}
     try:
         return commands[args.cmd](args)
     except (ValueError, OSError, KeyError) as exc:
