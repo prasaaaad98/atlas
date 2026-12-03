@@ -75,3 +75,34 @@ def versions_row(version: str, added: str, note: str, url: str) -> str:
         raise ValueError(f"versions url must be http(s) without commas: {url!r}")
     note = note.replace(",", ";")
     return f"{DATASET},{version},{SOURCE},latest supported,{added},{note},{url}\n"
+
+
+def merge_versions(existing: str, row: str) -> str:
+    """The registry text with `row` added. Why: one registry serves every hindcast year; writing a
+    new year's version must not unregister the versions earlier runs pin (re-runs must still resolve).
+    A row with the same dataset and version is replaced; rows are written in upstream's sort order. """
+    header = "dataset,version,source,tags,added,note,url\n"
+    lines = [ln + "\n" for ln in existing.splitlines() if ln.strip()]
+    if lines and lines[0] != header:
+        raise ValueError(f"unexpected registry header: {lines[0]!r}")
+    key = tuple(row.split(",", 2)[:2])
+    kept = [ln for ln in lines[1:] if tuple(ln.split(",", 2)[:2]) != key] + [row]
+    # Upstream validates the registry as sorted: dataset ascending, version descending in natural
+    # order (pypsa-eur scripts/lib/validation/config/data.py sort_versions); a merged file must pass.
+    import re
+
+    def natural(v: str) -> list:
+        return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"(\d+)", v) if t]
+    kept.sort(key=lambda ln: natural(ln.split(",", 2)[1]), reverse=True)
+    kept.sort(key=lambda ln: ln.split(",", 1)[0])
+    # Upstream also requires exactly one `latest` tag per dataset/source: the newest version keeps
+    # it, older ones become `supported` (configs pin their version, so resolution is unchanged).
+    out, seen = [], set()
+    for ln in kept:
+        f = ln.rstrip("\n").split(",")
+        if len(f) != 7:
+            raise ValueError(f"registry row must have 7 fields: {ln!r}")
+        f[3] = "latest supported" if (f[0], f[2]) not in seen else "supported"
+        seen.add((f[0], f[2]))
+        out.append(",".join(f) + "\n")
+    return header + "".join(out)

@@ -78,3 +78,22 @@ def test_written_file_matches_rows_and_records_hash(proxy, tmp_path):
     assert line.count(",") == 6 and line.startswith("instrat_co2_prices,test-v1,build,")
     with pytest.raises(ValueError, match="http"):
         versions_row("test-v1", "2026-12-03", "n", "local")
+
+
+def test_registry_keeps_earlier_years_and_replaces_the_same_version():
+    from atlas_pipelines.lt.co2_file import merge_versions
+    r23 = versions_row("eex-t3pa-monthly-2023-v1", "2026-12-03", "a", "https://example.org/a.zip")
+    r24 = versions_row("eex-t3pa-monthly-2024-v1", "2026-12-04", "b", "https://example.org/a.zip")
+    text = merge_versions("", r23)
+    text = merge_versions(text, r24)
+    demoted = r23.strip().replace(",latest supported,", ",supported,")   # one `latest` per dataset/source
+    assert text.splitlines()[1:] == [r24.strip(), demoted]           # upstream order: newest version first
+    again = merge_versions(text, versions_row("eex-t3pa-monthly-2023-v1", "2026-12-05", "c", "https://example.org/a.zip"))
+    lines = again.splitlines()
+    assert len(lines) == 3 and lines[1] == r24.strip() and "2026-12-05" in lines[2]
+    v10 = versions_row("eex-t3pa-monthly-2023-v10", "2026-12-05", "d", "https://example.org/a.zip")
+    final = merge_versions(again, v10).splitlines()
+    assert final[2].split(",")[1] == "eex-t3pa-monthly-2023-v10"           # natural order: after 2024, before 2023-v1
+    assert [ln.split(",")[3] for ln in final[1:]] == ["latest supported", "supported", "supported"]   # one latest
+    with pytest.raises(ValueError):
+        merge_versions("bad,header\n", r23)

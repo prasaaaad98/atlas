@@ -225,7 +225,7 @@ lt-hydro-inflow-build: ## Offline: reservoir targets + implied weekly inflow (de
 	$(LT_PY) scripts/lt_hydro_inflow_compare.py $(or $(NET),local_only/lt/pypsa-eur/results/atlas-hist-year-2023/networks/solved_2050.nc) $(or $(YEAR),2023)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py build-inflow-shape --year $(or $(YEAR),2023)
 lt-demand-gaps-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E load for the days missing in PyPSA-Eur's 2023 demand (DRY=1 lists only)
-	$(PY) scripts/lt_demand_gap_fetch.py fetch $(if $(DRY),--dry-run,)
+	$(PY) scripts/lt_demand_gap_fetch.py fetch $(if $(DRY),--dry-run,) $(if $(YEAR),--year $(YEAR),)
 lt-demand-gaps-build: ## Offline: overlap check + demand supplement from the latest fetch (never fills)
 	$(PY) scripts/lt_demand_gap_fetch.py build
 lt-demand-gaps-operator-fetch: ## OWNER-RUN, network: RTE/Energinet demand for hours ENTSO-E lacks (DRY=1 lists only)

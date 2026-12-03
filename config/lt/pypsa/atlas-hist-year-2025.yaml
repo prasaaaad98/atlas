@@ -1,0 +1,126 @@
+# LT full-year 2025 hindcast configuration, Germany scope (ADR-E09; E3 untouched test year (ADR-E09: looked at once, after the method is frozen)).
+# Same model as atlas-hist-year-2023.yaml (same countries, clustering, solver, rolling horizon, cost file):
+# only the year-specific inputs differ, so a calibration fitted on 2023 applies to the same model.
+# Read by: local_only/lt/runs/run-pypsa.ps1. Pinned PyPSA-Eur v2026.11.1 (ec79876d) + local patches 0003-0006.
+# Invariant: no capacity expansion, no synthetic demand; the only non-observed demand values are the
+# owner-approved observations in the 2025 supplement (PENDING: owner-run gap fetch for 2025); AGPL bidding-zone
+# shapes internal only (ADR-E07). Design: docs/architecture/lt-e2-full-year-inputs.md.
+
+run:
+  name: atlas-hist-year-2025
+  shared_resources:
+    policy: false
+
+# Historical dispatch: no emissions cap. Upstream's default applies the planning-horizon
+# budget (2050 = 0, net zero), which forbids all fossil output (first benchmark solve,
+# 2026-12-02: infeasible; diagnostic showed 0 GWh fossil dispatch). Carbon cost enters via
+# the observed CO2 price (costs.emission_prices) instead. Both bounds null = no constraint.
+co2_budget:
+  relative: false
+  upper: null
+  lower: null
+
+# Electricity-only (PHASE_E_PLAN.md 3.1): sector coupling off.
+sector:
+  enabled: false
+
+# Atlas zones DE_LU, ES, SE3 plus every zone they are directly interconnected with,
+# so cross-border flows into the three zones are modelled (benchmark design: retain
+# European interconnections). Not a claim that this boundary is sufficient; E2 tests it.
+countries: [DE, LU, ES, SE, FR, NL, BE, PL, CZ, AT, CH, DK, 'NO', FI, PT]
+
+# Calendar year 2025 in UTC. 8,760 hourly snapshots.
+# PyPSA-Eur >= v2026.11.1: end is an inclusive timestamp with a time.
+snapshots:
+  start: "2025-01-01 00:00"
+  end: "2025-12-31 23:00"
+
+electricity:
+  # Historical dispatch: fleet is fixed, nothing may be built by the optimiser.
+  extendable_carriers:
+    Generator: []
+    StorageUnit: []
+    Store: []
+    Link: []
+  # Plants in operation during 2025.
+  powerplants_filter: "(DateOut >= 2025 or DateOut != DateOut) and (DateIn <= 2025 or DateIn != DateIn)"
+
+  # Renewable fleet as of the hindcast year (upstream default: 2024).
+  estimate_renewable_capacities:
+    year: 2025
+
+# 2025 weather: PENDING. Dry run 2026-12-04: retrieve_cutout is the only download, from
+# https://data.pypsa.org/workflows/cutout/v1.0/europe-2025-sarah3-era5.nc (existence unverified until
+# fetched). Download needs owner approval.
+# Hydro (recorded approximation): upstream's EIA annual hydro and ERA5 runoff files end in 2023, so
+# build_hydro_profile scales 2025 inflow to each country's median EIA year (eia_* options off); the
+# hourly shape still comes from the 2025 cutout runoff.
+atlite:
+  default_cutout: europe-2025-sarah3-era5
+
+# Do not add planned/under-construction projects to a historical network.
+transmission_projects:
+  enable: false
+
+load:
+  # Upstream filling stays off: no interpolation, no time-shift filling, no synthetic
+  # supplement, no manual adjustments. The 15 archive gaps come only from `atlas` below.
+  fill_gaps:
+    enable: false
+  manual_adjustments: false
+  supplement_synthetic: false
+  prefer_synthetic: false
+
+clustering:
+  # Bidding-zone resolution. upstream build_bidding_zones uses the AGPL electricitymaps
+  # shapes as its baseline. Owner decision 2026-12-02 (ADR-E07): accepted for INTERNAL
+  # research only; any published output must first be rebuilt on MIT entsoe-py shapes.
+  mode: administrative
+  administrative:
+    level: bz
+
+solving:
+  solver:
+    name: highs
+    options: highs-default
+  # Rolling horizon (PHASE_E_PLAN.md 3.1, ADR-E01; the Karkossa et al. limited-foresight setting):
+  # 2-week windows (336 snapshots) with a 1-day overlap (24). Owner decision 2026-12-03, after the
+  # single full-year LP (~10M rows, ~19M nonzeros) failed with MemoryError in HiGHS readModel at
+  # 20.3 of 20.9 GB commit. Storage and hydro levels carry over between windows; within a window
+  # the model sees only two weeks ahead (seasonal hydro is the known weakness; v2: reservoir targets).
+  options:
+    rolling_horizon: true
+    horizon: 336
+    overlap: 24
+
+# Owner decision 2026-12-02 (ADR-E07): 2025 cost/efficiency file, kept for every hindcast year so
+# the model is the same across years (files exist in 5-year steps; recorded approximation), and monthly fossil fuel
+# prices from the World Bank commodity series (CC-BY) instead of static fuel costs.
+costs:
+  year: 2025
+  # CO2: Atlas EEX primary-auction monthly proxy (T3PA, volume-weighted, ex post, internal
+  # research only; ADR-E07 decision 3), as an hourly step file written by
+  # scripts/lt_co2_price_file.py --years 2025. rolling_window
+  # must be 1: the file is already hourly and upstream's rolling mean is row-wise.
+  emission_prices:
+    enable: true
+    dynamic: true
+    rolling_window: 1
+
+# Upstream's CO2 dataset slot points at the Atlas file (source `build` = Atlas-produced; the
+# schema allows only archive|primary|build), registered in
+# local_only/lt/atlas-data-versions.csv. No retrieve rule exists for this source, so the
+# live, unversioned Instrat API is no longer fetched (it was, unused, in earlier runs).
+data:
+  version_files: [data/versions.csv, ../atlas-data-versions.csv]
+  instrat_co2_prices:
+    source: build
+    version: eex-t3pa-monthly-2025-v1
+
+conventional:
+  dynamic_fuel_price: true
+
+# Atlas patch 0006: demand hours missing in all upstream archives for 2025: 16 missing hours (DK 11, FR 4, CH 1; 8 ENTSO-E requests)
+# per `make lt-demand-gaps-fetch DRY=1 YEAR=2025` (2026-12-04); PENDING owner-run fetch. Until then no supplement is set, and any missing hour stops the build
+# (upstream filling stays off; never filled).
+atlas: {}

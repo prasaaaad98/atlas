@@ -41,10 +41,14 @@ RAW_ROOT = REPO / "local_only/lt/raw"
 OUT_ROOT = REPO / "local_only/lt/demand-supplement"
 
 
-def load_inputs():
+def load_inputs(year: int | None = None):
     cfg = yaml.safe_load((REPO / "config/lt/demand_gaps.yaml").read_text())
     if cfg.get("version") != 1:
         raise ValueError("config/lt/demand_gaps.yaml: unsupported version")
+    if year is not None and year != cfg["year"]:
+        # Other hindcast years (ADR-E09: 2024, 2025) list their gaps against the same archives and
+        # the same model countries, read from that year's full-year run config.
+        cfg = {**cfg, "year": year, "pypsa_config": f"config/lt/pypsa/atlas-hist-year-{year}.yaml"}
     countries = yaml.safe_load((REPO / cfg["pypsa_config"]).read_text())["countries"]
     missing_eic = sorted(set(countries) - set(cfg["eic"]))
     if missing_eic:
@@ -52,6 +56,10 @@ def load_inputs():
     archives = [g.read_archive(str(REPO / cfg["archive"][k]), countries, cfg["year"]) for k in ("entsoe", "opsd", "neso")]
     load = g.combined_load(archives, countries, cfg["year"])
     return cfg, countries, load, g.find_gaps(load, countries)
+
+
+def cfg_year() -> int:
+    return yaml.safe_load((REPO / "config/lt/demand_gaps.yaml").read_text())["year"]
 
 
 def stem(country: str, day: date) -> str:
@@ -66,13 +74,21 @@ def fetch(args) -> int:
     from atlas_pipelines.core.markets import iso_utc
     from atlas_pipelines.sources.entsoe import day_ahead as da
 
-    cfg, _, _, gaps = load_inputs()
+    cfg, _, _, gaps = load_inputs(args.year)
     reqs = g.requests_for(gaps)
-    print(f"{len(gaps)} missing hours -> {len(reqs)} requests")
+    print(f"{cfg['year']}: {len(gaps)} missing hours -> {len(reqs)} requests")
+    by_country = {}
+    for c, _h in gaps:
+        by_country[c] = by_country.get(c, 0) + 1
+    print("  missing hours by country:", dict(sorted(by_country.items())))
     if args.dry_run:
         for c, d in reqs:
             print(f"  {c} {d}  {g.request_params(cfg['eic'][c], d)}")
         return 0
+    if args.year is not None and args.year != cfg_year():
+        # Raw/build directories are found by "latest" glob without a year; a second year's fetch
+        # would be picked up by the first year's build. Refuse until directories carry the year.
+        raise ValueError(f"--year {args.year}: only --dry-run is supported for years other than {cfg_year()}")
     _load_dotenv(REPO / ".env", ("ENTSOE_TOKEN",))
     token = os.environ.get("ENTSOE_TOKEN")
     if not token:
@@ -307,6 +323,7 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch", help="OWNER-RUN: request ENTSO-E load for days with gaps")
     f.add_argument("--dry-run", action="store_true", help="list the requests without network")
+    f.add_argument("--year", type=int, help="hindcast year (default: config year); other years: --dry-run only")
     b = sub.add_parser("build", help="offline: overlap check and supplement file")
     b.add_argument("--raw-dir", type=Path)
     of = sub.add_parser("operator-fetch", help="OWNER-RUN: RTE/Energinet data for hours ENTSO-E lacks")
