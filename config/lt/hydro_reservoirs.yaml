@@ -16,6 +16,9 @@ years: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
 # entsoe-py 0.8.1 entsoe.mappings.Area in the pinned PyPSA env, read 2026-12-03).
 # Norway's TYNDP nodes: NOS1=NO1, NOS2=NO2, NOM1=NO3, NON1=NO4, NOS5=NO5 (the build report shows
 # model energy capacity next to the observed maximum per zone so the mapping can be checked).
+# Weeks are local calendar weeks (Monday 00:00) of the publishing area: CET/CEST for all areas here
+# (Finland included, as published) except Portugal (WET). Checked on every Period boundary.
+week_tz: Europe/Brussels
 zones:
   AT00AC: {area: AT, eic: 10YAT-APG------L}
   BE00AC: {area: BE, eic: 10YBE----------2}
@@ -26,7 +29,7 @@ zones:
   FI00AC: {area: FI, eic: 10YFI-1--------U}
   FR00AC: {area: FR, eic: 10YFR-RTE------C}
   PL00AC: {area: PL, eic: 10YPL-AREA-----S}
-  PT00AC: {area: PT, eic: 10YPT-REN------W}
+  PT00AC: {area: PT, eic: 10YPT-REN------W, week_tz: Europe/Lisbon}
   NOS1AC: {area: NO_1, eic: 10YNO-1--------2}
   NOS2AC: {area: NO_2, eic: 10YNO-2--------T}
   NOM1AC: {area: NO_3, eic: 10YNO-3--------J}

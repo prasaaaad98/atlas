@@ -21,3 +21,156 @@ def request_params(eic: str, year: int) -> dict:
     documents; the build keeps one copy and requires both to agree."""
     return {"documentType": "A72", "processType": "A16", "in_Domain": eic,
             "periodStart": f"{year}01010000", "periodEnd": f"{year + 1}01010000"}
+
+
+# --- parsing ------------------------------------------------------------------------
+
+from dataclasses import dataclass  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+import xml.etree.ElementTree as ET  # noqa: E402
+
+from atlas_pipelines.sources.entsoe import day_ahead as da  # noqa: E402
+
+
+@dataclass(frozen=True)
+class Weekly:
+    """Observed stored energy per week start (naive UTC) for one area, or why not."""
+    values: dict[datetime, float]
+    problem: str | None = None
+    no_data: bool = False
+
+
+def local_weeks(start: datetime, end: datetime, tz: str) -> list[datetime]:
+    """Week starts (naive UTC) of a P7D Period. Weeks are local calendar weeks (Monday 00:00 in the
+    publishing area's time), so a week containing a DST change is 167 or 169 UTC hours. Raises if
+    the Period does not start and end on local Monday midnights."""
+    z = ZoneInfo(tz)
+    a, b = start.astimezone(z), end.astimezone(z)
+    for t, what in ((a, "start"), (b, "end")):
+        if (t.weekday(), t.hour, t.minute) != (0, 0, 0):
+            raise ValueError(f"Period {what} {t.isoformat()} is not a local Monday 00:00 in {tz}")
+    days = (b.date() - a.date()).days
+    if days <= 0 or days % 7:
+        raise ValueError(f"Period {a.date()}..{b.date()} is not a whole number of local weeks")
+    out = []
+    for k in range(days // 7):
+        local = datetime.combine(a.date() + timedelta(days=7 * k), datetime.min.time(), z)
+        out.append(local.astimezone(timezone.utc).replace(tzinfo=None))
+    return out
+
+
+def parse_weekly(raw: bytes, eic: str, tz: str) -> Weekly:
+    """16.1.D document -> {week start naive UTC: MWh}. Refuses anything that is not exactly a weekly
+    MWH series for `eic`; an acknowledgement 'no matching data' is no_data (the area does not publish).
+    curveType A03: a listed position's value holds until the next listed position (ENTSO-E encoding
+    of repeated values, not a fill); A01 must list every week."""
+    if b"<!DOCTYPE" in raw[:4096] or b"<!ENTITY" in raw:
+        return Weekly({}, "document contains a DTD/entity declaration")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as e:
+        return Weekly({}, f"not well-formed XML: {e}")
+    kind = da._local(root.tag)
+    if kind == "Acknowledgement_MarketDocument":
+        reason = da._child(root, "Reason")
+        ack = da.Acknowledgement(da._text(reason, "code"), da._text(reason, "text"))
+        return Weekly({}, None if ack.no_data else f"acknowledgement {ack.code}: {ack.text}", no_data=ack.no_data)
+    if kind != "GL_MarketDocument" or da._text(root, "type") != "A72" or da._text(root, "process.processType") != "A16":
+        return Weekly({}, f"unexpected document {kind} {da._text(root, 'type')}/{da._text(root, 'process.processType')}")
+    values: dict[datetime, float] = {}
+    for ts in root:
+        if da._local(ts.tag) != "TimeSeries":
+            continue
+        if da._text(ts, "inBiddingZone_Domain.mRID") != eic:
+            return Weekly({}, f"series for other domain {da._text(ts, 'inBiddingZone_Domain.mRID')}")
+        if da._text(ts, "quantity_Measure_Unit.name") != "MWH":
+            return Weekly({}, f"unit {da._text(ts, 'quantity_Measure_Unit.name')!r}, expected MWH")
+        curve = da._text(ts, "curveType")
+        if curve not in ("A01", "A03"):
+            return Weekly({}, f"curveType {curve!r} not supported")
+        for p in ts:
+            if da._local(p.tag) != "Period":
+                continue
+            if da._text(p, "resolution") != "P7D":
+                return Weekly({}, f"resolution {da._text(p, 'resolution')!r}, expected P7D")
+            try:
+                points = [(int(da._text(pt, "position")), float(da._text(pt, "quantity")))
+                          for pt in p if da._local(pt.tag) == "Point"]
+                weeks = local_weeks(da._ts(da._text(p, "timeInterval", "start"), "Period start"),
+                                    da._ts(da._text(p, "timeInterval", "end"), "Period end"), tz)
+            except (TypeError, ValueError, da.ParseError) as e:
+                return Weekly({}, f"bad period: {e}")
+            positions = [k for k, _ in points]
+            if not positions or positions[0] != 1 or positions != sorted(set(positions)) or positions[-1] > len(weeks):
+                return Weekly({}, f"bad positions {positions[:5]}... for {len(weeks)} weeks")
+            if curve == "A01" and positions != list(range(1, len(weeks) + 1)):
+                return Weekly({}, "curveType A01 must list every week")
+            listed, value = dict(points), None
+            for k, start in enumerate(weeks, 1):
+                value = listed.get(k, value)
+                if start in values and values[start] != value:
+                    return Weekly({}, f"week {start} listed twice with different values")
+                values[start] = value
+    if not values:
+        return Weekly({}, "document has no weekly values")
+    return Weekly(values)
+
+
+# --- build ------------------------------------------------------------------------
+
+def merge(docs: list[dict[datetime, float]]) -> tuple[dict[datetime, float], list[str]]:
+    """One value per week across a zone's yearly documents. A week published in two documents
+    (year boundary) must carry the same value in both; a disagreement is reported and the week dropped."""
+    out: dict[datetime, float] = {}
+    conflicts: dict[datetime, list[float]] = {}
+    for d in docs:
+        for w, v in d.items():
+            if w in out and out[w] != v:
+                conflicts.setdefault(w, [out[w]]).append(v)
+            out.setdefault(w, v)
+    for w in conflicts:
+        out.pop(w)
+    return out, [f"{w.isoformat()}: {sorted(set(v))}" for w, v in sorted(conflicts.items())]
+
+
+def missing_weeks(values: dict[datetime, float], tz: str) -> list[datetime]:
+    """Local weeks between the first and last published week that have no value."""
+    if not values:
+        return []
+    first, last = min(values), max(values)
+    expected = local_weeks(first.replace(tzinfo=timezone.utc), _next_week(last, tz), tz)
+    return [w for w in expected if w not in values]
+
+
+def _next_week(week_start: datetime, tz: str) -> datetime:
+    z = ZoneInfo(tz)
+    local = week_start.replace(tzinfo=timezone.utc).astimezone(z)
+    return datetime.combine(local.date() + timedelta(days=7), datetime.min.time(), z).astimezone(timezone.utc)
+
+
+def week_of(values: dict[datetime, float], t: datetime, tz: str) -> datetime | None:
+    """The published week (start, naive UTC) containing hour t (naive UTC), or None if unpublished."""
+    for w in values:
+        if w <= t < _next_week(w, tz).replace(tzinfo=None):
+            return w
+    return None
+
+
+def cross_check(zones: dict[str, dict[datetime, float]], total: dict[datetime, float], members: list[str]) -> dict:
+    """Do the zone series add up to the country series? Compared on weeks where all are published."""
+    weeks = sorted(w for w in total if all(w in zones.get(z, {}) for z in members))
+    rel = [abs(sum(zones[z][w] for z in members) - total[w]) / total[w] for w in weeks if total[w]]
+    return {"weeks_compared": len(rel), "max_rel_diff": max(rel) if rel else None,
+            "weeks_over_1pct": sum(r > 0.01 for r in rel)}
+
+
+def fractions(values: dict[datetime, float]) -> tuple[dict[datetime, float], float, datetime]:
+    """Stored energy as a fraction of the maximum observed in the fetched history (2015-2025).
+    Why a fraction: ENTSO-E covers the reservoirs each TSO aggregates while the model capacity comes
+    from upstream's JRC-based totals; a fraction carries the seasonal state, not a foreign MWh level."""
+    peak_week = max(values, key=values.get)
+    peak = values[peak_week]
+    if peak <= 0:
+        raise ValueError("maximum observed stored energy is not positive")
+    return {w: v / peak for w, v in values.items()}, peak, peak_week

@@ -9,7 +9,15 @@ from the repo root.
          = 231 requests, about 4 minutes at the entsoe limit of 60/min). Saves every response
          unchanged with a .meta.json (redacted URL, status, outcome class, SHA-256) into a new
          local_only/lt/raw/entsoe-hydro-reservoirs-<utc stamp>/ directory; never overwrites.
-         --dry-run lists the requests without network.
+         --dry-run lists the requests without network. --only SE02AC:2016,PT00AC:2024 re-requests just
+         those (label:year) into a new directory; the build reads every fetch directory and uses, per
+         request, the newest response that succeeded.
+
+  build  offline: verifies each saved file against its SHA-256, parses local calendar weeks, merges
+         years (a boundary week must agree), checks NO/SE zone sums against the country totals and
+         writes local_only/lt/hydro-reservoirs/<newest raw dir>/targets.csv (zone, week, stored MWh,
+         fraction of the 2015-2025 maximum) plus report.json. Nothing is filled: unpublished zones and
+         weeks are listed in the report.
 
 Data stays local (ENTSO-E data is not redistributed; local_only is gitignored).
 """
@@ -27,6 +35,7 @@ sys.path.insert(0, str(REPO / "pipelines"))
 from atlas_pipelines.lt import hydro_reservoirs as h  # noqa: E402
 
 RAW_ROOT = REPO / "local_only/lt/raw"
+OUT_ROOT = REPO / "local_only/lt/hydro-reservoirs"
 
 
 def load_config() -> dict:
@@ -52,6 +61,12 @@ def fetch(args) -> int:
 
     cfg = load_config()
     reqs = requests(cfg)
+    if args.only:
+        wanted = {tuple(x.split(":")) for x in args.only.split(",")}
+        reqs = [r for r in reqs if (r[0], str(r[2])) in wanted]
+        if len(reqs) != len(wanted):
+            print(f"--only names requests not in the config: {sorted(wanted - {(r[0], str(r[2])) for r in reqs})}")
+            return 2
     print(f"{len(reqs)} requests")
     if args.dry_run:
         for label, eic, y in reqs:
@@ -87,13 +102,105 @@ def fetch(args) -> int:
     return 0
 
 
+def latest_responses(cfg: dict) -> tuple[list[Path], dict, list[dict]]:
+    """Per (label, year): the newest saved response with outcome succeeded (HTTP 200: data or a
+    no-data acknowledgement). Requests with none (network or server error) are returned as failures."""
+    dirs = sorted(RAW_ROOT.glob("entsoe-hydro-reservoirs-*"))
+    if not dirs:
+        raise FileNotFoundError("no entsoe-hydro-reservoirs-* fetch directory; run fetch first")
+    chosen, failed = {}, []
+    for label, _, y in requests(cfg):
+        stem = f"{label}_{y}_A72_A16"
+        for d in reversed(dirs):
+            meta_path = d / f"{stem}.meta.json"
+            if not (meta_path.exists() and (d / f"{stem}.xml").exists()):
+                continue
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta["outcome"] == "succeeded":
+                chosen[(label, y)] = (d / f"{stem}.xml", meta)
+                break
+        else:
+            failed.append({"label": label, "year": y, "reason": "no successful response (network or server error); retry with --only"})
+    return dirs, chosen, failed
+
+
+def build(args) -> int:
+    import csv
+    from atlas_pipelines.core.hashing import sha256_bytes
+
+    cfg = load_config()
+    dirs, chosen, failed = latest_responses(cfg)
+    tz = {lbl: v.get("week_tz", cfg["week_tz"]) for lbl, v in {**cfg["zones"], **cfg["cross_check"]}.items()}
+    eic = {lbl: v["eic"] for lbl, v in {**cfg["zones"], **cfg["cross_check"]}.items()}
+    per_label: dict[str, list] = {}
+    no_data: dict[str, list[int]] = {}
+    problems, integrity = [], []
+    for (label, y), (path, meta) in sorted(chosen.items()):
+        raw = path.read_bytes()
+        if sha256_bytes(raw) != meta.get("sha256"):
+            integrity.append(str(path.relative_to(REPO)))
+            continue
+        w = h.parse_weekly(raw, eic[label], tz[label])
+        if w.no_data:
+            no_data.setdefault(label, []).append(y)
+        elif w.problem:
+            problems.append({"label": label, "year": y, "file": str(path.relative_to(REPO)), "problem": w.problem})
+        else:
+            per_label.setdefault(label, []).append(w.values)
+    if integrity:
+        print(f"SHA-256 mismatch, refusing to build: {integrity}")
+        return 1
+    merged, zones_report = {}, {}
+    for label, docs in per_label.items():
+        values, conflicts = h.merge(docs)
+        merged[label] = values
+        zones_report[label] = {"weeks": len(values), "first_week_utc": min(values).isoformat(),
+                               "last_week_utc": max(values).isoformat(), "conflicting_weeks_dropped": conflicts,
+                               "missing_weeks": [w.isoformat() for w in h.missing_weeks(values, tz[label])],
+                               "no_data_years": no_data.get(label, [])}
+    checks = {c: h.cross_check(merged, merged.get(c, {}), v["zones"]) for c, v in cfg["cross_check"].items()}
+    out = OUT_ROOT / dirs[-1].name
+    out.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for zone in cfg["zones"]:
+        if zone not in merged:
+            zones_report[zone] = {"weeks": 0, "no_data_years": no_data.get(zone, []),
+                                  "used": False, "reason": "no published values"}
+            continue
+        frac, peak, peak_week = h.fractions(merged[zone])
+        zones_report[zone].update(used=True, max_observed_mwh=peak, max_observed_week_utc=peak_week.isoformat())
+        for w in sorted(merged[zone]):
+            rows.append({"zone": zone, "area": cfg["zones"][zone]["area"], "week_start_utc": w.isoformat(),
+                         "week_end_utc": h._next_week(w, tz[zone]).replace(tzinfo=None).isoformat(),
+                         "stored_mwh": merged[zone][w], "fraction_of_max": round(frac[w], 6)})
+    with open(out / "targets.csv", "w", newline="", encoding="utf-8") as f:
+        wr = csv.DictWriter(f, fieldnames=list(rows[0]))
+        wr.writeheader()
+        wr.writerows(rows)
+    report = {"code_version": h.CODE_VERSION, "raw_dirs": [str(d.relative_to(REPO)) for d in dirs],
+              "files": {f"{k[0]}:{k[1]}": {"file": str(p.relative_to(REPO)), "sha256": m.get("sha256")}
+                        for k, (p, m) in sorted(chosen.items())},
+              "failed_requests": failed, "parse_problems": problems, "cross_checks": checks, "zones": zones_report}
+    (out / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for zone, r in zones_report.items():
+        if zone in cfg["zones"]:
+            print(f"{zone}: weeks={r['weeks']} used={r.get('used')} missing={len(r.get('missing_weeks', []))} "
+                  f"max={r.get('max_observed_mwh')} no_data_years={len(r['no_data_years'])}")
+    print(f"cross-checks: {checks}")
+    print(f"failed requests: {[(x['label'], x['year']) for x in failed]}; parse problems: {len(problems)}")
+    print(f"wrote {out / 'targets.csv'} ({len(rows)} rows) and report.json")
+    return 1 if problems else 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch")
     f.add_argument("--dry-run", action="store_true", help="list the requests without network")
+    f.add_argument("--only", help="comma-separated label:year requests to (re)fetch, e.g. SE02AC:2016")
+    sub.add_parser("build")
     args = p.parse_args()
-    return {"fetch": fetch}[args.cmd](args)
+    return {"fetch": fetch, "build": build}[args.cmd](args)
 
 
 if __name__ == "__main__":
