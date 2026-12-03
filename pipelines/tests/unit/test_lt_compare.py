@@ -119,3 +119,14 @@ def test_masked_hours_leave_every_metric_and_take_their_day_out(de):
     assert n0 == 0 and same.height == 168
     with pytest.raises(ValueError):
         C.load_mask({"hours": []})
+
+
+def test_daily_checks_are_aggregated_over_days_not_one_per_day(de):
+    # A year of per-day check records exceeded the control plane's 1 MiB body; one per kind now.
+    joined, _ = C.join_zone(as_model(de, "DE00"), de, "DE_LU", "DE00", FIRST, 168)
+    days = C.complete_days(joined, "Europe/Brussels")
+    _, checks = C.daily_rows(joined, days, representative_specs(), ["x"])
+    names = [c.check_name for c in checks]
+    assert len(names) == len(set(names)) and len(names) < 30
+    assert all(c.metrics["days_checked"] == len(days) for c in checks)
+    assert all(c.passed == (c.metrics["results_failed"] == 0) for c in checks)

@@ -117,7 +117,11 @@ def _top_bottom(values: list[float], k: int) -> float:
 
 def daily_rows(joined: pl.DataFrame, days: list[date], specs: list, input_ids: list[str]) -> tuple[pl.DataFrame, list[CheckResult]]:
     """Per complete local day: mean, TB1/TB2/TB4 spreads and battery margins, model vs observed."""
-    rows, checks = [], []
+    rows = []
+    # One check per (simulator check, run kind) aggregated over days: a year of per-day records
+    # (~16k) exceeds the control plane's 1 MiB completion body. Passed only if every day passed;
+    # failing days are listed (first 20) so nothing is hidden.
+    agg: dict[str, dict] = {}
     for d in days:
         day = joined.filter(pl.col("local_date") == d).sort("interval_start_utc")
         obs, mod = day["observed"].to_list(), day["model"].to_list()
@@ -133,8 +137,12 @@ def daily_rows(joined: pl.DataFrame, days: list[date], specs: list, input_ids: l
         }
         margin = {}
         for label, (_, daily, cks) in runs.items():
-            checks += [CheckResult(f"{c.check_name}:{label}", c.severity, c.passed, {**c.metrics, "day": str(d)})
-                       for c in cks]
+            for c in cks:
+                a = agg.setdefault(f"{c.check_name}:{label}", {"severity": c.severity, "days": set(), "results": 0, "failed": []})
+                a["days"].add(d)
+                a["results"] += 1
+                if not c.passed:
+                    a["failed"].append({"day": str(d), **c.metrics})
             for r in daily.iter_rows(named=True):
                 margin[(label, r["spec_id"])] = r["revenue"]
         for spec in specs:
@@ -147,6 +155,10 @@ def daily_rows(joined: pl.DataFrame, days: list[date], specs: list, input_ids: l
                 "margin_perfect_model": margin.get(("perfect_model", spec.spec_id)),
                 "margin_model_decided": margin.get(("model_decided_settled_observed", spec.spec_id)),
             })
+    checks = [CheckResult(name, a["severity"], not a["failed"],
+                          {"days_checked": len(a["days"]), "results_checked": a["results"],
+                           "results_failed": len(a["failed"]), "failed_first20": a["failed"][:20]})
+              for name, a in agg.items()]
     return pl.DataFrame(rows), checks
 
 

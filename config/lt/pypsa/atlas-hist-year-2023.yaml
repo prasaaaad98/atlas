@@ -79,6 +79,15 @@ solving:
   solver:
     name: highs
     options: highs-default
+  # Rolling horizon (PHASE_E_PLAN.md 3.1, ADR-E01; the Karkossa et al. limited-foresight setting):
+  # 2-week windows (336 snapshots) with a 1-day overlap (24). Owner decision 2026-12-03, after the
+  # single full-year LP (~10M rows, ~19M nonzeros) failed with MemoryError in HiGHS readModel at
+  # 20.3 of 20.9 GB commit. Storage and hydro levels carry over between windows; within a window
+  # the model sees only two weeks ahead (seasonal hydro is the known weakness; v2: reservoir targets).
+  options:
+    rolling_horizon: true
+    horizon: 336
+    overlap: 24
 
 # Owner decision 2026-12-02 (ADR-E07): 2025 cost/efficiency file, nearest available to
 # 2023 (files exist in 5-year steps; recorded approximation), and monthly fossil fuel
