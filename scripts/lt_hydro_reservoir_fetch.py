@@ -13,6 +13,11 @@ from the repo root.
          those (label:year) into a new directory; the build reads every fetch directory and uses, per
          request, the newest response that succeeded.
 
+  fetch-generation  OWNER-RUN, network, ENTSOE_TOKEN: observed reservoir hydro generation (16.1.B&C,
+         A75/A16, psrType B12) per zone and calendar year (config `generation`: 15 zones x 4 years =
+         60 requests, about 1 minute plus download time; each response is up to a few MB). Saved
+         unchanged with receipts into a new local_only/lt/raw/entsoe-hydro-generation-<utc stamp>/.
+         Same --dry-run and --only options as fetch.
   build  offline: verifies each saved file against its SHA-256, parses local calendar weeks, merges
          years (a boundary week must agree), checks NO/SE zone sums against the country totals and
          writes local_only/lt/hydro-reservoirs/<newest raw dir>/targets.csv (zone, week, stored MWh,
@@ -51,7 +56,28 @@ def requests(cfg: dict) -> list[tuple[str, str, int]]:
     return [(label, eic, y) for label, eic in areas for y in cfg["years"]]
 
 
+def generation_requests(cfg: dict) -> list[tuple[str, str, int]]:
+    g = cfg["generation"]
+    unknown = sorted(set(g["zones"]) - set(cfg["zones"]))
+    if unknown:
+        raise ValueError(f"generation zones not in zones: {unknown}")
+    return [(z, cfg["zones"][z]["eic"], y) for z in g["zones"] for y in g["years"]]
+
+
+def fetch_generation(args) -> int:
+    cfg = load_config()
+    psr = cfg["generation"]["psr_type"]
+    return _fetch(args, generation_requests(cfg), "entsoe-hydro-generation",
+                  lambda eic, y: h.generation_params(eic, y, psr), f"A75_A16_{psr}",
+                  f"16.1.B&C Actual Generation per Production Type (A75/A16, psrType {psr})")
+
+
 def fetch(args) -> int:
+    return _fetch(args, requests(load_config()), "entsoe-hydro-reservoirs", h.request_params, "A72_A16",
+                  "16.1.D Aggregated Filling Rate of Water Reservoirs and Hydro Storage Plants (A72/A16)")
+
+
+def _fetch(args, reqs, dir_prefix, params, suffix, item) -> int:
     from atlas_pipelines.cli import _load_dotenv
     from atlas_pipelines.core.hashing import sha256_bytes
     from atlas_pipelines.core.http import RateLimiter, http_get
@@ -59,8 +85,6 @@ def fetch(args) -> int:
     from atlas_pipelines.core.markets import iso_utc
     from atlas_pipelines.sources.entsoe import day_ahead as da
 
-    cfg = load_config()
-    reqs = requests(cfg)
     if args.only:
         wanted = {tuple(x.split(":")) for x in args.only.split(",")}
         reqs = [r for r in reqs if (r[0], str(r[2])) in wanted]
@@ -70,24 +94,23 @@ def fetch(args) -> int:
     print(f"{len(reqs)} requests")
     if args.dry_run:
         for label, eic, y in reqs:
-            print(f"  {label} {y}  {h.request_params(eic, y)}")
+            print(f"  {label} {y}  {params(eic, y)}")
         return 0
     _load_dotenv(REPO / ".env", ("ENTSOE_TOKEN",))
     token = os.environ.get("ENTSOE_TOKEN")
     if not token:
         print("ENTSOE_TOKEN is not set (environment or .env)")
         return 2
-    out = RAW_ROOT / f"entsoe-hydro-reservoirs-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    out = RAW_ROOT / f"{dir_prefix}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
     out.mkdir(parents=True, exist_ok=False)
     limiter = RateLimiter(load_limit("entsoe", REPO / "config" / "limits").rpm)
     failures = 0
     for label, eic, y in reqs:
-        res = http_get(da.BASE_URL, {**h.request_params(eic, y), "securityToken": token},
+        res = http_get(da.BASE_URL, {**params(eic, y), "securityToken": token},
                        limiter=limiter, secret_params=("securityToken",))
         print(f"{label} {y}: {res.status} {res.outcome} {res.error_class or ''}")
-        stem = f"{label}_{y}_A72_A16"
-        meta = {"source": "entsoe", "label": label, "eic": eic, "year": y,
-                "item": "16.1.D Aggregated Filling Rate of Water Reservoirs and Hydro Storage Plants (A72/A16)",
+        stem = f"{label}_{y}_{suffix}"
+        meta = {"source": "entsoe", "label": label, "eic": eic, "year": y, "item": item,
                 "url": res.url_redacted, "http_status": res.status, "outcome": res.outcome,
                 "error_class": res.error_class, "detail": res.detail,
                 "fetched_at": iso_utc(datetime.now(timezone.utc)), "code_version": h.CODE_VERSION}
@@ -96,9 +119,10 @@ def fetch(args) -> int:
             meta.update(sha256=sha256_bytes(res.body), bytes=len(res.body))
         (out / f"{stem}.meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         failures += res.outcome != "succeeded"
-    # A zone with no published data answers with an acknowledgement document (saved, failed_definite);
-    # the build lists it rather than treating it as an error here.
-    print(f"saved to {out}  (failed or unknown: {failures}); send the output to Claude for the build step")
+    # A zone with no published data answers HTTP 200 with a no-data acknowledgement (saved, outcome
+    # succeeded); the build lists it rather than treating it as an error here.
+    print(f"saved to {out}  (failed or unknown: {failures}); send the output to Claude for the build step"
+          + ("; retry failures with ONLY=<label>:<year>,..." if failures else ""))
     return 0
 
 
@@ -198,9 +222,12 @@ def main():
     f = sub.add_parser("fetch")
     f.add_argument("--dry-run", action="store_true", help="list the requests without network")
     f.add_argument("--only", help="comma-separated label:year requests to (re)fetch, e.g. SE02AC:2016")
+    g = sub.add_parser("fetch-generation")
+    g.add_argument("--dry-run", action="store_true", help="list the requests without network")
+    g.add_argument("--only", help="comma-separated label:year requests to (re)fetch, e.g. SE03AC:2023")
     sub.add_parser("build")
     args = p.parse_args()
-    return {"fetch": fetch, "build": build}[args.cmd](args)
+    return {"fetch": fetch, "fetch-generation": fetch_generation, "build": build}[args.cmd](args)
 
 
 if __name__ == "__main__":

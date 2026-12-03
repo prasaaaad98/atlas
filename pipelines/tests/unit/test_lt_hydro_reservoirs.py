@@ -120,3 +120,13 @@ def test_fraction_is_of_the_observed_maximum_and_week_lookup_is_exact():
     assert h.week_of(vals, w, CET) == w
     assert h.week_of(vals, w - timedelta(hours=1), CET) == datetime(2023, 3, 19, 23)   # 167-hour DST week
     assert h.week_of(vals, datetime(2030, 1, 1), CET) is None
+
+
+def test_generation_request_is_reservoir_hydro_for_one_zone_and_year():
+    assert h.generation_params("10Y1001A1001A46L", 2023, "B12") == {
+        "documentType": "A75", "processType": "A16", "in_Domain": "10Y1001A1001A46L", "psrType": "B12",
+        "periodStart": "202301010000", "periodEnd": "202401010000"}
+    g = CFG["generation"]
+    assert g["psr_type"] == "B12" and set(g["zones"]) <= set(CFG["zones"])
+    # only zones that publish reservoir filling (BE, CZ, DE_LU, PL do not)
+    assert not set(g["zones"]) & {"BE00AC", "CZ00AC", "DE00AC", "PL00AC"}

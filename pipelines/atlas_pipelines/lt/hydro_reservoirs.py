@@ -23,6 +23,13 @@ def request_params(eic: str, year: int) -> dict:
             "periodStart": f"{year}01010000", "periodEnd": f"{year + 1}01010000"}
 
 
+def generation_params(eic: str, year: int, psr_type: str) -> dict:
+    """ENTSO-E 16.1.B&C actual generation of one production type (B12 = Hydro Water Reservoir) for
+    one bidding zone and one calendar year (UTC)."""
+    return {"documentType": "A75", "processType": "A16", "in_Domain": eic, "psrType": psr_type,
+            "periodStart": f"{year}01010000", "periodEnd": f"{year + 1}01010000"}
+
+
 # --- parsing ------------------------------------------------------------------------
 
 from dataclasses import dataclass  # noqa: E402

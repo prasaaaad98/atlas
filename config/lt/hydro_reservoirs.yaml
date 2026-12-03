@@ -44,3 +44,14 @@ zones:
 cross_check:
   'NO': {eic: 10YNO-0--------C, zones: [NOS1AC, NOS2AC, NOM1AC, NON1AC, NOS5AC]}
   SE: {eic: 10YSE-1--------K, zones: [SE01AC, SE02AC, SE03AC, SE04AC]}
+
+# Observed reservoir hydro generation (ENTSO-E 16.1.B&C Actual Generation per Production Type, A75/A16,
+# psrType B12 Hydro Water Reservoir) for the zones above that publish filling. With the weekly level
+# change it gives the inflow implied by observations (inflow ~ delta storage + reservoir generation;
+# spill is not published, so the implied value is a lower bound). Design: lt-e2-hydro-reservoirs.md.
+# Years: the hindcast years plus 2022 for the first week's boundary. One request per zone and year.
+generation:
+  psr_type: B12
+  years: [2022, 2023, 2024, 2025]
+  zones: [AT00AC, CH00AC, ES00AC, FI00AC, FR00AC, PT00AC, NOS1AC, NOS2AC, NOM1AC, NON1AC, NOS5AC,
+          SE01AC, SE02AC, SE03AC, SE04AC]
