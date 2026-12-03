@@ -27,6 +27,9 @@ from the repo root.
   build-inflow-shape --year Y  offline, after scripts/lt_hydro_inflow_compare.py: monthly factors
          (observed share / model share) for zones passing config inflow_shape -> inflow_shape_Y.csv,
          read by PyPSA-Eur patch 0008 (config atlas.hydro_inflow_shape.file).
+  build-inflow-rebalance --year Y  offline, after the compare script: within-country zonal rebalance
+         (config inflow_shape.rebalance) plus the shape rule on the rebalanced totals ->
+         inflow_shape_Y_rebalanced.csv for patch 0008. Needs complete observed B11/B12 years.
   build  offline: verifies each saved file against its SHA-256, parses local calendar weeks, merges
          years (a boundary week must agree), checks NO/SE zone sums against the country totals and
          writes local_only/lt/hydro-reservoirs/<newest raw dir>/targets.csv (zone, week, stored MWh,
@@ -380,6 +383,111 @@ def build_inflow_shape(args) -> int:
     return 0
 
 
+def _observed_year_mwh(cfg: dict, section: str, zones: list[str], year: int) -> tuple[dict, dict]:
+    """Observed annual generation (MWh) per zone for one psrType section and year, from the newest
+    successful response: None if the zone answered no data; refused (in problems) unless every hour of
+    the year is published and complete."""
+    import calendar
+    psr = cfg[section]["psr_type"]
+    reqs = [r for r in generation_requests(cfg, section) if r[0] in zones and r[2] == year]
+    _, chosen, failed = latest_responses(cfg, GEN_SECTIONS[section], reqs, f"A75_A16_{psr}")
+    from atlas_pipelines.core.hashing import sha256_bytes
+    out, problems = {}, {f"{x['label']}:{psr}": x["reason"] for x in failed}
+    hours = 8784 if calendar.isleap(year) else 8760
+    for (zone, _), (path, meta) in chosen.items():
+        raw = path.read_bytes()
+        if sha256_bytes(raw) != meta.get("sha256"):
+            problems[f"{zone}:{psr}"] = "SHA-256 mismatch"
+            continue
+        r = h.parse_generation(raw, cfg["zones"][zone]["eic"], psr)
+        if r.no_data:
+            out[zone] = None
+        elif r.problem:
+            problems[f"{zone}:{psr}"] = r.problem
+        elif len(r.generation) != hours:
+            problems[f"{zone}:{psr}"] = f"{len(r.generation)} of {hours} hours complete"
+        else:
+            out[zone] = sum(r.generation.values())
+    return out, problems
+
+
+def build_inflow_rebalance(args) -> int:
+    """Rebalanced and reshaped reservoir inflow factors for patch 0008 (config inflow_shape.rebalance)."""
+    import csv
+    from collections import defaultdict
+
+    cfg = load_config()
+    sc = cfg["inflow_shape"]
+    y = args.year
+    builds = sorted(d for d in OUT_ROOT.glob("entsoe-hydro-reservoirs-*") if (d / f"model_hydro_monthly_{y}.csv").exists())
+    if not builds:
+        print(f"no model_hydro_monthly_{y}.csv; run make lt-hydro-inflow-build first")
+        return 1
+    out = builds[-1]
+    res_m, ror_m, obs_m = defaultdict(dict), defaultdict(dict), defaultdict(dict)
+    with open(out / f"model_hydro_monthly_{y}.csv", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            res_m[r["zone"]][int(r["month"])] = float(r["reservoir_inflow_mwh"])
+            ror_m[r["zone"]][int(r["month"])] = float(r["ror_potential_mwh"])
+    with open(out / "inflow_monthly.csv", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if r["reading"] == sc["reading"] and int(r["year"]) == y:
+                obs_m[r["zone"]][int(r["month"])] = float(r["implied_inflow_mwh"])
+    report, rows, problems = {"countries": {}, "zones": {}}, [], {}
+    new_total, extra = {}, {}
+    for country, zones in sc["rebalance"]["countries"].items():
+        b12, p12 = _observed_year_mwh(cfg, "generation", zones, y)
+        b11, p11 = _observed_year_mwh(cfg, "run_of_river", zones, y)
+        bad = {**p12, **p11}
+        missing = [z for z in zones if z not in b12 or z not in b11]
+        if bad or missing:
+            problems[country] = {"problems": bad, "missing": missing}
+            continue
+        observed = {z: (b12[z] or 0.0) + (b11[z] or 0.0) for z in zones}
+        ror = {z: sum(ror_m[z].values()) for z in zones}
+        available = {z: sum(res_m[z].values()) + ror[z] for z in zones}
+        new = h.rebalance(available, ror, observed)
+        new_total.update(new)
+        # Where the zone publishes no B11, its B12 (and so the implied inflow) covers run-of-river too.
+        extra.update({z: ror[z] if b11[z] is None else 0.0 for z in zones})
+        report["countries"][country] = {
+            "model_available_twh": round(sum(available.values()) / 1e6, 3),
+            "observed_b11_b12_twh": round(sum(observed.values()) / 1e6, 3),
+            "zones": {z: {"observed_twh": round(observed[z] / 1e6, 3), "b11_published": b11[z] is not None,
+                          "model_available_twh": round(available[z] / 1e6, 3), "ror_twh": round(ror[z] / 1e6, 3),
+                          "reservoir_inflow_twh": [round(sum(res_m[z].values()) / 1e6, 3), round(new[z] / 1e6, 3)]}
+                      for z in zones}}
+    if problems:
+        print(f"refusing: observed generation incomplete or unparsed: {problems}")
+        return 1
+    for zone in sorted(res_m):
+        if not sum(res_m[zone].values()) > 0:
+            continue
+        target = new_total.get(zone)
+        factors, why = h.shape_factors(res_m[zone], obs_m.get(zone, {}), sc["max_annual_rel_diff"],
+                                       new_total=target, compare_extra=extra.get(zone, 0.0))
+        how = "shape" if factors else None
+        if factors is None and target is not None:
+            factors, how = {m: target / sum(res_m[zone].values()) for m in res_m[zone]}, "total only"
+        report["zones"][zone] = {"applied": how, "shape_refused": why,
+                                 "reservoir_inflow_twh": round(sum(res_m[zone].values()) / 1e6, 3),
+                                 "new_twh": round((target or sum(res_m[zone].values())) / 1e6, 3)}
+        for m, fac in sorted((factors or {}).items()):
+            rows.append({"zone": zone, "year": y, "month": m, "factor": round(fac, 6)})
+    path = out / f"inflow_shape_{y}_rebalanced.csv"
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        wr = csv.DictWriter(f, fieldnames=["zone", "year", "month", "factor"])
+        wr.writeheader()
+        wr.writerows(rows)
+    report.update(code_version=h.CODE_VERSION, config=sc)
+    (out / f"inflow_shape_{y}_rebalanced_report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for zone, r in report["zones"].items():
+        print(f"{zone}: {r['applied'] or 'upstream'}  reservoir inflow {r['reservoir_inflow_twh']} -> {r['new_twh']} TWh"
+              + (f"  (shape refused: {r['shape_refused']})" if r["shape_refused"] and r["applied"] else ""))
+    print(f"wrote {path} ({len(rows)} rows)")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -394,9 +502,12 @@ def main():
     sub.add_parser("build-inflow")
     s = sub.add_parser("build-inflow-shape")
     s.add_argument("--year", type=int, required=True)
+    rb = sub.add_parser("build-inflow-rebalance")
+    rb.add_argument("--year", type=int, required=True)
     args = p.parse_args()
     return {"fetch": fetch, "fetch-generation": fetch_generation, "build": build,
-            "build-inflow": build_inflow, "build-inflow-shape": build_inflow_shape}[args.cmd](args)
+            "build-inflow": build_inflow, "build-inflow-shape": build_inflow_shape,
+            "build-inflow-rebalance": build_inflow_rebalance}[args.cmd](args)
 
 
 if __name__ == "__main__":

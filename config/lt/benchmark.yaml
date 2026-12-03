@@ -59,3 +59,17 @@ runs:
       DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
       ES: {bus: ES00AC, note: "mainland node; island nodes excluded"}
       SE3: {bus: SE03AC}
+
+  # Levels + within-country zonal rebalance + observed shape (patch 0007 + 0008 rebalanced factors);
+  # compared with -hydro-inflow to measure the rebalance alone.
+  atlas-hist-year-2023-hydro-rebalance:
+    pypsa_config: config/lt/pypsa/atlas-hist-year-2023-hydro-rebalance.yaml
+    network: local_only/lt/pypsa-eur/results/atlas-hist-year-2023-hydro-rebalance/networks/solved_2050.nc
+    first_utc: "2023-01-01T00:00:00Z"
+    hours: 8760
+    currency: EUR
+    masked_hours: local_only/lt/demand-supplement/entsoe-demand-gaps-20261203T030728Z/masked_hours.json
+    zones:
+      DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
+      ES: {bus: ES00AC, note: "mainland node; island nodes excluded"}
+      SE3: {bus: SE03AC}

@@ -308,14 +308,16 @@ def implied_inflow(storage: dict[datetime, float], gen: dict[datetime, dict], pu
     return out
 
 
-def shape_factors(model: dict[int, float], observed: dict[int, float],
-                  max_annual_rel_diff: float) -> tuple[dict[int, float] | None, str | None]:
-    """Monthly factors that give the model's inflow the observed seasonal shape and keep its annual
-    total: factor[m] = (observed[m] / observed total) / (model[m] / model total), so
-    sum(model[m] * factor[m]) = model total. Returns (None, reason) when the observation is not fit
-    to use: a month missing, a month not positive (lower-bound inflow came out <= 0: storage and
-    generation likely cover different plants), a model month without inflow, or annual totals
-    further apart than max_annual_rel_diff."""
+def shape_factors(model: dict[int, float], observed: dict[int, float], max_annual_rel_diff: float,
+                  new_total: float | None = None, compare_extra: float = 0.0
+                  ) -> tuple[dict[int, float] | None, str | None]:
+    """Monthly factors that give the model's inflow the observed seasonal shape with annual total
+    new_total (default: the model's own): factor[m] = new_total x (observed[m] / observed total) /
+    model[m], so sum(model[m] * factor[m]) = new_total. Returns (None, reason) when the observation is
+    not fit to use: a month missing, a month not positive (lower-bound inflow came out <= 0: storage
+    and generation likely cover different plants), a model month without inflow, or the observed
+    annual total further than max_annual_rel_diff from new_total + compare_extra (compare_extra: model
+    energy the observation also covers, e.g. run-of-river where a country reports all hydro as B12)."""
     months = range(1, 13)
     if set(observed) != set(months):
         return None, f"observed months missing: {sorted(set(months) - set(observed))}"
@@ -324,6 +326,32 @@ def shape_factors(model: dict[int, float], observed: dict[int, float],
     if set(model) != set(months) or any(model[m] <= 0 for m in months):
         return None, "model inflow missing or zero in a month"
     so, sm = sum(observed.values()), sum(model.values())
-    if abs(so / sm - 1) > max_annual_rel_diff:
-        return None, f"observed/model annual inflow {so / sm:.2f} outside 1 +- {max_annual_rel_diff}"
-    return {m: (observed[m] / so) / (model[m] / sm) for m in months}, None
+    total = sm if new_total is None else new_total
+    ratio = so / (total + compare_extra)
+    if abs(ratio - 1) > max_annual_rel_diff:
+        return None, f"observed/model annual inflow {ratio:.2f} outside 1 +- {max_annual_rel_diff}"
+    return {m: total * (observed[m] / so) / model[m] for m in months}, None
+
+
+# --- within-country zonal rebalance (2026-12-03, owner approved; ADR-E08 follow-up) ----------------
+# Why: per-country hydro totals in the model match observed B11+B12 generation within 1% (SE, NO), but
+# upstream's split between a country's zones does not (SE03 -38%, SE04 -70%, NO5 +23%). Invariant: the
+# country total of model hydro (reservoir inflow + run-of-river potential) is unchanged; only its split
+# between zones moves, to the observed split. Run-of-river is left as the model has it.
+
+def rebalance(available: dict[str, float], ror: dict[str, float], observed: dict[str, float]) -> dict[str, float]:
+    """New annual reservoir inflow per zone of one country: zone target = observed share of the country's
+    observed hydro x model country available hydro (reservoir inflow + ror potential); reservoir inflow
+    = target - the zone's ror. Raises if a zone is missing or would need a non-positive inflow."""
+    if set(available) != set(observed) or set(ror) != set(available):
+        raise ValueError(f"zones differ: model {sorted(available)} observed {sorted(observed)}")
+    total_obs, total_model = sum(observed.values()), sum(available.values())
+    if total_obs <= 0 or total_model <= 0:
+        raise ValueError("country hydro total not positive")
+    out = {}
+    for z in available:
+        new = observed[z] / total_obs * total_model - ror[z]
+        if new <= 0:
+            raise ValueError(f"{z}: rebalanced reservoir inflow {new:.0f} MWh is not positive")
+        out[z] = new
+    return out

@@ -256,3 +256,38 @@ def test_run_of_river_request_is_b11_for_nordic_zones_only():
     assert r["psr_type"] == "B11" and set(r["zones"]) <= set(CFG["zones"])
     assert all(z[:2] in ("FI", "NO", "SE") for z in r["zones"])
     assert h.generation_params(EIC["SE03AC"], 2023, r["psr_type"])["psrType"] == "B11"
+
+
+# --- within-country rebalance ------------------------------------------------------------------
+
+@needs_gen
+def test_sweden_publishes_no_run_of_river_but_norway_does():
+    se = h.parse_generation((FX / "SE03AC_2023_A75_A16_B11.xml").read_bytes(), EIC["SE03AC"], "B11")
+    no = h.parse_generation((FX / "NOS1AC_2023_A75_A16_B11.xml").read_bytes(), EIC["NOS1AC"], "B11")
+    assert se.no_data and no.problem is None and len(no.generation) == 8760
+
+
+@needs_gen
+def test_rebalance_keeps_the_country_total_and_takes_the_observed_split():
+    zones = ["SE01AC", "SE02AC", "SE03AC", "SE04AC"]
+    observed = {z: sum(gen(z, 2023).generation.values()) for z in zones}      # real 2023 B12 (= all SE hydro)
+    available = {"SE01AC": 19.0e6, "SE02AC": 38.0e6, "SE03AC": 7.8e6, "SE04AC": 0.7e6}   # test model split
+    ror = {"SE01AC": 0.1e6, "SE02AC": 9.0e6, "SE03AC": 2.6e6, "SE04AC": 0.1e6}
+    new = h.rebalance(available, ror, observed)
+    assert sum(new[z] + ror[z] for z in zones) == pytest.approx(sum(available.values()))
+    for z in zones:
+        assert (new[z] + ror[z]) / sum(available.values()) == pytest.approx(observed[z] / sum(observed.values()))
+    with pytest.raises(ValueError, match="not positive"):
+        h.rebalance(available, {**ror, "SE04AC": 5e6}, observed)            # ror alone exceeds the zone's share
+    with pytest.raises(ValueError, match="zones differ"):
+        h.rebalance(available, ror, {z: observed[z] for z in zones[:3]})
+
+
+@needs_gen
+def test_shape_factors_can_set_a_new_total_and_compare_with_ror_included():
+    observed = _monthly(gen("SE03AC", 2023).generation)
+    model = {m: v * 0.5 for m, v in observed.items()}                        # half the observed volume
+    assert "outside" in h.shape_factors(model, observed, 0.25)[1]
+    so = sum(observed.values())
+    f, why = h.shape_factors(model, observed, 0.25, new_total=0.8 * so, compare_extra=0.2 * so)
+    assert why is None and sum(model[m] * f[m] for m in model) == pytest.approx(0.8 * so)

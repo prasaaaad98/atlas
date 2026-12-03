@@ -66,10 +66,20 @@ generation:
 inflow_shape:
   reading: end                     # weekly level = level at the end of its week (fewer negative weeks)
   max_annual_rel_diff: 0.25        # owner set 2026-12-03
+  # Within-country zonal rebalance (owner approved 2026-12-03; build-inflow-rebalance). Model hydro per
+  # country (reservoir inflow + run-of-river potential) keeps its total; each zone gets the observed
+  # share of that country's B11 + B12 generation in the same year, applied to reservoir inflow (ror
+  # unchanged). Then the shape rule above runs on the rebalanced total; where a zone publishes no B11
+  # (all hydro reported as B12, e.g. Sweden) the observed inflow is compared with reservoir + ror.
+  # A zone failing the shape rule gets its new total with the model's own shape (uniform factor).
+  rebalance:
+    countries:
+      SE: [SE01AC, SE02AC, SE03AC, SE04AC]
+      'NO': [NOS1AC, NOS2AC, NOM1AC, NON1AC, NOS5AC]
 
 # Observed run-of-river generation (A75/A16, psrType B11) for the Nordic zones, fetched only to compare
 # total hydro (model reservoir + ror + PHS vs observed B11 + B12) per zone before deciding how to treat
-# zones whose reservoir inflow totals disagree (SE03/SE04/NO5/NO1). Not a model input.
+# zones whose reservoir inflow totals disagree (SE03/SE04/NO5/NO1). Used by the rebalance (observed zone shares), not fed to the model directly.
 # Sweden SE3 publishes no B11 (lake silver 2023: all hydro as B12); the fetch confirms the other zones.
 run_of_river:
   psr_type: B11
