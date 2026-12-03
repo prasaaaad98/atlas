@@ -66,6 +66,24 @@ def join_zone(model: pl.DataFrame, observed: pl.DataFrame, zone: str, bus: str,
     return joined, checks
 
 
+def load_mask(doc: dict) -> set[datetime]:
+    """UTC hours whose model input was estimated (masked_hours.json from lt_demand_gap_fetch estimate).
+    The model is one coupled system, so an estimated input in any country masks that hour in every zone."""
+    hours = doc.get("hours_utc")
+    if not isinstance(hours, list):
+        raise ValueError("masked hours file has no hours_utc list")
+    return {datetime.fromisoformat(h["utc"]).replace(tzinfo=timezone.utc) for h in hours}
+
+
+def apply_mask(joined: pl.DataFrame, masked: set[datetime]) -> tuple[pl.DataFrame, int]:
+    """Drop masked hours after the full-window checks. Days containing one are then incomplete,
+    so complete_days() also removes them from daily spreads and battery margins."""
+    if not masked:
+        return joined, 0
+    keep = joined.filter(~pl.col("interval_start_utc").is_in(sorted(masked)))
+    return keep, joined.height - keep.height
+
+
 def hourly_metrics(joined: pl.DataFrame) -> dict:
     """Error and shape statistics over every compared hour (EUR/MWh)."""
     o, m = joined["observed"], joined["model"]

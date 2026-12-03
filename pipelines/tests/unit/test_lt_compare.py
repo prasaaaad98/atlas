@@ -102,3 +102,20 @@ def test_dst_day_counts_23_hours():
 def test_parse_export_keeps_blank_as_null():
     df = C.parse_export([{"snapshot_utc": "2023-01-16T00:00:00", "bus": "DE00", "price": ""}])
     assert df["price"].null_count() == 1 and str(df["interval_start_utc"].dtype) == "Datetime(time_unit='us', time_zone='UTC')"
+
+
+def test_masked_hours_leave_every_metric_and_take_their_day_out(de):
+    # Mask the real ENTSO-E 2023-01-18 09:00 UTC hour (a hypothetical estimated input) in a real join.
+    joined, _ = C.join_zone(as_model(de, "DE00"), de, "DE_LU", "DE00", FIRST, 168)
+    hour = datetime(2023, 1, 18, 9, tzinfo=timezone.utc)
+    mask = C.load_mask({"hours_utc": [{"country": "FR", "utc": "2023-01-18 09:00:00"}]})
+    assert mask == {hour}
+    kept, n = C.apply_mask(joined, mask)
+    assert n == 1 and kept.height == 167 and hour not in kept["interval_start_utc"].to_list()
+    assert C.hourly_metrics(kept)["hours"] == 167
+    days = C.complete_days(kept, "Europe/Brussels")
+    assert date(2023, 1, 18) not in days and len(days) == 5
+    same, n0 = C.apply_mask(joined, set())
+    assert n0 == 0 and same.height == 168
+    with pytest.raises(ValueError):
+        C.load_mask({"hours": []})

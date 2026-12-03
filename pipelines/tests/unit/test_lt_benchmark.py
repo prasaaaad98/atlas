@@ -6,6 +6,7 @@ Compare: real stored DE_LU prices; the "model" is Spain's real prices relabelled
 (raw export kept, no silver), changed observed file (hash mismatch blocks).
 """
 
+import json
 import shutil
 from datetime import date, timedelta
 from pathlib import Path
@@ -107,3 +108,25 @@ def test_changed_observed_file_blocks(tmp_path, week):
     cfg = {"first_utc": "2023-01-16T00:00:00Z", "hours": 168, "zones": {"DE_LU": {"bus": "DE00"}}}
     mats, checks = B.compare_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", week))
     assert mats == [] and checks[0].check_name == "inputs_valid" and "hash mismatch" in checks[0].metrics["error"]
+
+
+def test_compare_masks_estimated_hours_and_their_day(tmp_path, week):
+    mask = tmp_path / "masked_hours.json"
+    mask.write_text(json.dumps({"hours_utc": [{"country": "FR", "utc": "2023-01-18 09:00:00"}]}))
+    cfg = {"first_utc": "2023-01-16T00:00:00Z", "hours": 168, "zones": {"DE_LU": {"bus": "DE00"}},
+           "masked_hours": str(mask)}
+    mats, checks = B.compare_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", week))
+    assert all(c.passed for c in checks if c.severity == "blocking")
+    loaded = [c for c in checks if c.check_name == "masked_hours_loaded"]
+    assert loaded and loaded[0].metrics["hours"] == ["2023-01-18T09:00:00+00:00"]
+    hourly = pl.read_parquet(absolute_path(str(tmp_path), mats[0].uri))
+    daily = pl.read_parquet(absolute_path(str(tmp_path), mats[1].uri))
+    assert hourly["hours"].to_list() == [167] and hourly["masked_hours"].to_list() == [1]
+    assert date(2023, 1, 18) not in set(daily["local_date"]) and len(set(daily["local_date"])) == 5
+
+
+def test_missing_mask_file_blocks(tmp_path, week):
+    cfg = {"first_utc": "2023-01-16T00:00:00Z", "hours": 168, "zones": {"DE_LU": {"bus": "DE00"}},
+           "masked_hours": str(tmp_path / "absent.json")}
+    mats, checks = B.compare_task("w", cfg).fn(ctx(tmp_path, "2023-01-16", week))
+    assert mats == [] and checks[0].check_name == "inputs_valid"

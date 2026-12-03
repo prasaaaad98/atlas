@@ -10,7 +10,8 @@ Tasks (one pipeline per run in config/lt/benchmark.yaml; partition = first UTC d
            complete: expected hour count, every price finite, no load shedding.
   compare  hash-checked model prices + observed silver prices -> gold hourly metrics and daily
            spreads/battery margins (atlas_pipelines.lt.compare). Research diagnostics only.
-Invariant: nothing is filled or clipped; a failed check blocks the pointer from moving.
+Invariant: nothing is filled or clipped; a failed check blocks the pointer from moving; hours whose
+model input was estimated (config `masked_hours`) are excluded from every metric, with their days.
 """
 
 from __future__ import annotations
@@ -129,6 +130,14 @@ def compare_task(run: str, cfg: dict) -> TaskDef:
         try:
             model, model_hash = read(ctx, f"silver.lt_model_prices__{s}", ctx.partition_key)
             hourly, daily, checks, ids = [], [], [], [model_hash]
+            masked = set()
+            if cfg.get("masked_hours"):
+                # Estimated model inputs (owner exception, ADR-E07): excluded from every metric.
+                mask_path = REPO_ROOT / cfg["masked_hours"]
+                masked = compare.load_mask(json.loads(mask_path.read_text(encoding="utf-8")))
+                checks.append(CheckResult("masked_hours_loaded", "warn", True,
+                                          {"file": cfg["masked_hours"], "sha256": sha256_file(mask_path),
+                                           "hours": sorted(t.isoformat() for t in masked)}))
             for zone, z in cfg["zones"].items():
                 frames, day = [], (first - timedelta(days=1)).date()
                 while day <= (last + timedelta(days=1)).date():
@@ -140,11 +149,12 @@ def compare_task(run: str, cfg: dict) -> TaskDef:
                 checks += cks
                 if joined.is_empty():
                     continue
-                hourly.append({"zone": zone, "bus": z["bus"], **compare.hourly_metrics(joined)})
+                joined, n_masked = compare.apply_mask(joined, masked)
+                hourly.append({"zone": zone, "bus": z["bus"], "masked_hours": n_masked, **compare.hourly_metrics(joined)})
                 d, dck = compare.daily_rows(joined, compare.complete_days(joined, TZ), representative_specs(), ids[:1])
                 checks += dck
                 daily.append(d)
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             return [], [CheckResult("inputs_valid", "blocking", False, {"error": str(error)})]
         if not all(c.passed for c in checks if c.severity == "blocking"):
             return [], checks

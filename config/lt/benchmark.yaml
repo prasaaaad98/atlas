@@ -17,3 +17,17 @@ runs:
       DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
       ES: {bus: ES00AC, note: "mainland node; island nodes excluded"}
       SE3: {bus: SE03AC}
+
+  # Full-year 2023 hindcast (E2 training year; also the E0 compute test).
+  atlas-hist-year-2023:
+    pypsa_config: config/lt/pypsa/atlas-hist-year-2023.yaml
+    network: local_only/lt/pypsa-eur/results/atlas-hist-year-2023/networks/solved_2050.nc
+    first_utc: "2023-01-01T00:00:00Z"
+    hours: 8760
+    currency: EUR
+    # 5 FR demand hours are flagged estimates (owner exception 2026-12-03, ADR-E07): masked in every zone.
+    masked_hours: local_only/lt/demand-supplement/entsoe-demand-gaps-20261203T030728Z/masked_hours.json
+    zones:
+      DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
+      ES: {bus: ES00AC, note: "mainland node; island nodes excluded"}
+      SE3: {bus: SE03AC}
