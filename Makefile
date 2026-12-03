@@ -224,16 +224,16 @@ lt-hydro-inflow-build: ## Offline: reservoir targets + implied weekly inflow (de
 	$(PY) scripts/lt_hydro_reservoir_fetch.py build-inflow
 	$(LT_PY) scripts/lt_hydro_inflow_compare.py $(or $(NET),local_only/lt/pypsa-eur/results/atlas-hist-year-2023/networks/solved_2050.nc) $(or $(YEAR),2023)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py build-inflow-shape --year $(or $(YEAR),2023)
-lt-demand-gaps-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E load for the days missing in PyPSA-Eur's 2023 demand (DRY=1 lists only)
+lt-demand-gaps-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E load for the days missing in PyPSA-Eur's demand (YEAR=2023 default; DRY=1 lists only)
 	$(PY) scripts/lt_demand_gap_fetch.py fetch $(if $(DRY),--dry-run,) $(if $(YEAR),--year $(YEAR),)
 lt-demand-gaps-build: ## Offline: overlap check + demand supplement from the latest fetch (never fills)
-	$(PY) scripts/lt_demand_gap_fetch.py build
+	$(PY) scripts/lt_demand_gap_fetch.py build $(if $(YEAR),--year $(YEAR),)
 lt-demand-gaps-operator-fetch: ## OWNER-RUN, network: RTE/Energinet demand for hours ENTSO-E lacks (DRY=1 lists only)
-	$(PY) scripts/lt_demand_gap_fetch.py operator-fetch $(if $(DRY),--dry-run,)
+	$(PY) scripts/lt_demand_gap_fetch.py operator-fetch $(if $(DRY),--dry-run,) $(if $(YEAR),--year $(YEAR),)
 lt-demand-gaps-operator-build: ## Offline: overlap check per operator candidate; final demand supplement
-	$(PY) scripts/lt_demand_gap_fetch.py operator-build
+	$(PY) scripts/lt_demand_gap_fetch.py operator-build $(if $(YEAR),--year $(YEAR),)
 lt-demand-gaps-estimate: ## Offline, OWNER EXCEPTION: flagged linear interpolation for remaining runs <= 2 h
-	$(PY) scripts/lt_demand_gap_fetch.py estimate
+	$(PY) scripts/lt_demand_gap_fetch.py estimate $(if $(YEAR),--year $(YEAR),)
 
 pipelines-test: ## Python unit, golden and property tests (no network)
 	$(PY) -m pytest -q -c pipelines/pyproject.toml pipelines/tests

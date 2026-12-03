@@ -161,3 +161,19 @@ def test_owner_exception_interpolates_only_short_runs_between_observed_hours():
     first = datetime(2023, 1, 1)
     est, unresolved = g.interpolate_short_runs({**series, first: None}, [first], 2)
     assert est == {} and "neighbour" in unresolved[0]["reason"]             # year edge: no left neighbour
+
+
+def test_latest_dir_never_crosses_years(tmp_path):
+    # Directory names only (no data): a 2024 fetch must not be picked up by a 2023 build.
+    from atlas_pipelines.lt.demand_gaps import dir_name, latest_dir
+    legacy = tmp_path / "entsoe-demand-gaps-20261203T030728Z"
+    y24 = tmp_path / dir_name("entsoe-demand-gaps", 2024, "20261204T120000Z")
+    y23 = tmp_path / dir_name("entsoe-demand-gaps", 2023, "20261205T090000Z")
+    for p in (legacy, y24):
+        p.mkdir()
+    assert latest_dir(tmp_path, "entsoe-demand-gaps", 2023, 2023) == legacy
+    assert latest_dir(tmp_path, "entsoe-demand-gaps", 2024, 2023) == y24
+    assert latest_dir(tmp_path, "entsoe-demand-gaps", 2025, 2023) is None
+    y23.mkdir()                                                   # newer stamp wins within a year
+    assert latest_dir(tmp_path, "entsoe-demand-gaps", 2023, 2023) == y23
+    assert latest_dir(tmp_path, "operator-demand-gaps", 2023, 2023) is None

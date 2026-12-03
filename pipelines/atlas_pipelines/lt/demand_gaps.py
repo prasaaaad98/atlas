@@ -213,3 +213,24 @@ def build_supplement(gaps, docs: dict, archive: pl.DataFrame, cfg: dict) -> tupl
                 why = reason or ("hour incomplete in document" if h in hourly.incomplete else "hour absent from document")
                 unresolved.append({"utc": h.isoformat(), "country": c, "reason": why})
     return rows, unresolved, checks
+
+
+# --- per-year working directories ----------------------------------------------------------------
+# Why: each hindcast year (ADR-E09: 2023 training, 2024 selection, 2025 test) has its own gaps,
+# fetches and supplement. Steps find their input as "the latest directory", so without the year in
+# the name a 2024 fetch would be picked up by a 2023 build. Directories created before this existed
+# (`<kind>-<stamp>`) belong to the legacy year only.
+
+def dir_name(kind: str, year: int, stamp: str) -> str:
+    """New working directory name, e.g. entsoe-demand-gaps-y2024-20261204T120000Z."""
+    return f"{kind}-y{year}-{stamp}"
+
+
+def latest_dir(root, kind: str, year: int, legacy_year: int):
+    """Newest `kind` directory of `year` under `root` (a pathlib.Path), or None.
+    Invariant: never returns another year's directory; legacy unprefixed names count as legacy_year."""
+    found = [p for p in root.glob(f"{kind}-y{year}-*") if p.is_dir()]
+    if year == legacy_year:
+        # legacy names start with the UTC stamp's century digit; year-tagged ones start with "y"
+        found += [p for p in root.glob(f"{kind}-2*") if p.is_dir()]
+    return max(found, key=lambda p: p.name.rsplit("-", 1)[-1], default=None)

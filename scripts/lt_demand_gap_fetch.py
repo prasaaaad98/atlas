@@ -21,6 +21,10 @@ ADR-E07 forbids interpolation. Run with the pipelines venv from the repo root.
          for remaining runs of <= estimate.max_run_hours; writes supplement-complete.csv and
          masked_hours.json (validation must exclude those hours).
 
+Every subcommand takes --year (default: the config year). Directories carry the year
+(`<kind>-y<year>-<stamp>`) and each step reads only its own year's latest directory; unprefixed
+directories from before this option belong to the config year (2023).
+
 Data stays local (ENTSO-E data is not redistributed; local_only is gitignored).
 """
 import argparse
@@ -85,16 +89,12 @@ def fetch(args) -> int:
         for c, d in reqs:
             print(f"  {c} {d}  {g.request_params(cfg['eic'][c], d)}")
         return 0
-    if args.year is not None and args.year != cfg_year():
-        # Raw/build directories are found by "latest" glob without a year; a second year's fetch
-        # would be picked up by the first year's build. Refuse until directories carry the year.
-        raise ValueError(f"--year {args.year}: only --dry-run is supported for years other than {cfg_year()}")
     _load_dotenv(REPO / ".env", ("ENTSOE_TOKEN",))
     token = os.environ.get("ENTSOE_TOKEN")
     if not token:
         print("ENTSOE_TOKEN is not set (environment or .env)")
         return 2
-    out = RAW_ROOT / f"entsoe-demand-gaps-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    out = RAW_ROOT / g.dir_name("entsoe-demand-gaps", cfg["year"], stamp())
     out.mkdir(parents=True, exist_ok=False)
     limiter = RateLimiter(load_limit("entsoe", REPO / "config" / "limits").rpm)
     failures = 0
@@ -111,17 +111,17 @@ def fetch(args) -> int:
             meta.update(sha256=sha256_bytes(res.body), bytes=len(res.body))
         (out / f"{stem(c, d)}.meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         failures += res.outcome != "succeeded"
-    print(f"saved to {out}  (failed or unknown: {failures}); next: python scripts/lt_demand_gap_fetch.py build")
+    print(f"saved to {out}  (failed or unknown: {failures}); next: python scripts/lt_demand_gap_fetch.py build --year {cfg['year']}")
     return 0 if failures == 0 else 1
 
 
 def build(args) -> int:
     from atlas_pipelines.core.hashing import sha256_bytes
 
-    cfg, countries, load, gaps = load_inputs()
-    raw = args.raw_dir or max(RAW_ROOT.glob("entsoe-demand-gaps-*"), default=None)
+    cfg, countries, load, gaps = load_inputs(args.year)
+    raw = args.raw_dir or g.latest_dir(RAW_ROOT, "entsoe-demand-gaps", cfg["year"], cfg_year())
     if raw is None:
-        print("no local_only/lt/raw/entsoe-demand-gaps-* directory; run fetch first")
+        print(f"no {cfg['year']} entsoe-demand-gaps directory under local_only/lt/raw; run fetch first")
         return 2
     docs, integrity = {}, []
     for c, d in g.requests_for(gaps):
@@ -129,6 +129,8 @@ def build(args) -> int:
         if not meta_path.exists() or not body.exists():
             continue
         meta = json.loads(meta_path.read_text())
+        if meta.get("utc_day") != d.isoformat():   # a --raw-dir of another year or request set
+            raise ValueError(f"{meta_path.name}: utc_day {meta.get('utc_day')} is not the requested {d}")
         data = body.read_bytes()
         if meta.get("sha256") != sha256_bytes(data) or meta.get("outcome") != "succeeded":
             integrity.append({"country": c, "utc_day": d.isoformat(), "reason": "hash mismatch or not succeeded"})
@@ -156,12 +158,19 @@ def build(args) -> int:
     return 0 if not unresolved and not integrity else 1
 
 
-def latest_entsoe_build():
-    """(supplement dir, report) of the latest ENTSO-E build; operator steps continue from it."""
-    out = max(OUT_ROOT.glob("entsoe-demand-gaps-*"), default=None)
+def latest_entsoe_build(year: int):
+    """(supplement dir, report) of `year`'s latest ENTSO-E build; operator steps continue from it."""
+    out = g.latest_dir(OUT_ROOT, "entsoe-demand-gaps", year, cfg_year())
     if out is None or not (out / "report.json").exists():
-        raise ValueError("no ENTSO-E build report; run fetch and build first")
-    return out, json.loads((out / "report.json").read_text())
+        raise ValueError(f"no {year} ENTSO-E build report; run fetch and build first")
+    report = json.loads((out / "report.json").read_text())
+    if report.get("year") != year:   # invariant: operator/estimate steps never cross years
+        raise ValueError(f"{out.name}: report year {report.get('year')} is not {year}")
+    return out, report
+
+
+def stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def operator_requests(cfg, report):
@@ -184,7 +193,8 @@ def operator_fetch(args) -> int:
     from atlas_pipelines.lt import demand_operator as op
 
     cfg = yaml.safe_load((REPO / "config/lt/demand_gaps.yaml").read_text())
-    _, report = latest_entsoe_build()
+    year = args.year or cfg["year"]
+    _, report = latest_entsoe_build(year)
     reqs = operator_requests(cfg, report)
     print(f"{len(report['unresolved'])} hours unresolved at ENTSO-E -> {len(reqs)} operator requests")
     if args.dry_run:
@@ -192,7 +202,7 @@ def operator_fetch(args) -> int:
             url, params = op.request(src, d)
             print(f"  {src} {c} {d}  {url} {params}")
         return 0
-    out = RAW_ROOT / f"operator-demand-gaps-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    out = RAW_ROOT / g.dir_name("operator-demand-gaps", year, stamp())
     out.mkdir(parents=True, exist_ok=False)
     limiter = RateLimiter(rpm=20)  # a handful of one-off requests; far below any published limit
     failures = 0
@@ -219,11 +229,11 @@ def operator_build(args) -> int:
     from atlas_pipelines.core.hashing import sha256_bytes
     from atlas_pipelines.lt import demand_operator as op
 
-    cfg, _, load, _ = load_inputs()
-    entsoe_dir, report = latest_entsoe_build()
-    raw = args.raw_dir or max(RAW_ROOT.glob("operator-demand-gaps-*"), default=None)
+    cfg, _, load, _ = load_inputs(args.year)
+    entsoe_dir, report = latest_entsoe_build(cfg["year"])
+    raw = args.raw_dir or g.latest_dir(RAW_ROOT, "operator-demand-gaps", cfg["year"], cfg_year())
     if raw is None:
-        print("no local_only/lt/raw/operator-demand-gaps-* directory; run operator-fetch first")
+        print(f"no {cfg['year']} operator-demand-gaps directory under local_only/lt/raw; run operator-fetch first")
         return 2
     docs, integrity = {}, []
     for src, c, d in operator_requests(cfg, report):
@@ -231,6 +241,8 @@ def operator_build(args) -> int:
         if not body.exists() or not meta_path.exists():
             continue
         meta, data = json.loads(meta_path.read_text()), body.read_bytes()
+        if meta.get("utc_day") != d.isoformat():
+            raise ValueError(f"{meta_path.name}: utc_day {meta.get('utc_day')} is not the requested {d}")
         if meta.get("sha256") != sha256_bytes(data) or meta.get("outcome") != "succeeded":
             integrity.append({"source": src, "country": c, "utc_day": d.isoformat(), "reason": "hash mismatch or not succeeded"})
             continue
@@ -269,11 +281,11 @@ def estimate(args) -> int:
     """OWNER EXCEPTION (option b): flagged linear interpolation for what is still missing."""
     from collections import defaultdict
 
-    cfg, _, load, gaps = load_inputs()
+    cfg, _, load, gaps = load_inputs(args.year)
     est_cfg = cfg.get("estimate") or {}
     if est_cfg.get("method") != "linear" or not isinstance(est_cfg.get("max_run_hours"), int):
         raise ValueError("config/lt/demand_gaps.yaml estimate: needs method linear and an integer max_run_hours")
-    entsoe_dir, _ = latest_entsoe_build()
+    entsoe_dir, _ = latest_entsoe_build(cfg["year"])
     final_path = entsoe_dir / "report-final.json"
     if not final_path.exists():
         raise ValueError("no report-final.json; run operator-build first")
@@ -323,14 +335,15 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch", help="OWNER-RUN: request ENTSO-E load for days with gaps")
     f.add_argument("--dry-run", action="store_true", help="list the requests without network")
-    f.add_argument("--year", type=int, help="hindcast year (default: config year); other years: --dry-run only")
     b = sub.add_parser("build", help="offline: overlap check and supplement file")
     b.add_argument("--raw-dir", type=Path)
     of = sub.add_parser("operator-fetch", help="OWNER-RUN: RTE/Energinet data for hours ENTSO-E lacks")
     of.add_argument("--dry-run", action="store_true", help="list the requests without network")
     ob = sub.add_parser("operator-build", help="offline: overlap check, final supplement")
     ob.add_argument("--raw-dir", type=Path)
-    sub.add_parser("estimate", help="offline, OWNER EXCEPTION: flagged linear interpolation for runs <= 2 h")
+    e = sub.add_parser("estimate", help="offline, OWNER EXCEPTION: flagged linear interpolation for runs <= 2 h")
+    for sp in (f, b, of, ob, e):
+        sp.add_argument("--year", type=int, help="hindcast year (default: config/lt/demand_gaps.yaml year)")
     args = p.parse_args()
     commands = {"fetch": fetch, "build": build, "operator-fetch": operator_fetch, "operator-build": operator_build, "estimate": estimate}
     try:
