@@ -17,7 +17,8 @@ from the repo root.
          A75/A16, psrType B12) per zone and calendar year (config `generation`: 15 zones x 4 years =
          60 requests, about 1 minute plus download time; each response is up to a few MB). Saved
          unchanged with receipts into a new local_only/lt/raw/entsoe-hydro-generation-<utc stamp>/.
-         Same --dry-run and --only options as fetch.
+         Same --dry-run and --only options as fetch. --ror: run-of-river (config run_of_river, B11)
+         into local_only/lt/raw/entsoe-hydro-ror-<utc stamp>/ (comparison only, not a model input).
   build-inflow  offline, after build and fetch-generation: hourly reservoir generation (complete
          hours only) -> local-week MWh -> implied weekly inflow = change in stored energy + generation
          - pumping, under both readings of the weekly value (level at week end / week start). Writes
@@ -64,18 +65,23 @@ def requests(cfg: dict) -> list[tuple[str, str, int]]:
     return [(label, eic, y) for label, eic in areas for y in cfg["years"]]
 
 
-def generation_requests(cfg: dict) -> list[tuple[str, str, int]]:
-    g = cfg["generation"]
+def generation_requests(cfg: dict, section: str = "generation") -> list[tuple[str, str, int]]:
+    g = cfg[section]
     unknown = sorted(set(g["zones"]) - set(cfg["zones"]))
     if unknown:
         raise ValueError(f"generation zones not in zones: {unknown}")
     return [(z, cfg["zones"][z]["eic"], y) for z in g["zones"] for y in g["years"]]
 
 
+# Raw directory prefix per config section (B11 kept apart so B12 builds never see it).
+GEN_SECTIONS = {"generation": "entsoe-hydro-generation", "run_of_river": "entsoe-hydro-ror"}
+
+
 def fetch_generation(args) -> int:
     cfg = load_config()
-    psr = cfg["generation"]["psr_type"]
-    return _fetch(args, generation_requests(cfg), "entsoe-hydro-generation",
+    section = "run_of_river" if args.ror else "generation"
+    psr = cfg[section]["psr_type"]
+    return _fetch(args, generation_requests(cfg, section), GEN_SECTIONS[section],
                   lambda eic, y: h.generation_params(eic, y, psr), f"A75_A16_{psr}",
                   f"16.1.B&C Actual Generation per Production Type (A75/A16, psrType {psr})")
 
@@ -383,6 +389,7 @@ def main():
     g = sub.add_parser("fetch-generation")
     g.add_argument("--dry-run", action="store_true", help="list the requests without network")
     g.add_argument("--only", help="comma-separated label:year requests to (re)fetch, e.g. SE03AC:2023")
+    g.add_argument("--ror", action="store_true", help="run-of-river (config run_of_river, B11) instead of B12")
     sub.add_parser("build")
     sub.add_parser("build-inflow")
     s = sub.add_parser("build-inflow-shape")

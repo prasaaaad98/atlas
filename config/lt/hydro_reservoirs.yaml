@@ -66,3 +66,12 @@ generation:
 inflow_shape:
   reading: end                     # weekly level = level at the end of its week (fewer negative weeks)
   max_annual_rel_diff: 0.25        # owner set 2026-12-03
+
+# Observed run-of-river generation (A75/A16, psrType B11) for the Nordic zones, fetched only to compare
+# total hydro (model reservoir + ror + PHS vs observed B11 + B12) per zone before deciding how to treat
+# zones whose reservoir inflow totals disagree (SE03/SE04/NO5/NO1). Not a model input.
+# Sweden SE3 publishes no B11 (lake silver 2023: all hydro as B12); the fetch confirms the other zones.
+run_of_river:
+  psr_type: B11
+  years: [2022, 2023, 2024, 2025]
+  zones: [FI00AC, NOS1AC, NOS2AC, NOM1AC, NON1AC, NOS5AC, SE01AC, SE02AC, SE03AC, SE04AC]

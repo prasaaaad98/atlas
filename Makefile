@@ -210,13 +210,15 @@ demo-lt-e0-inputs: ## Inspect verified local TYNDP inputs; incomplete draft JSON
 demo-lt-e0-carbon: ## Offline, internal monthly EUA proxy from owner-fetched EEX history
 	$(LT_PY) scripts/lt_e0_carbon.py
 
-.PHONY: lt-co2-file lt-demand-gaps-fetch lt-demand-gaps-build lt-demand-gaps-operator-fetch lt-demand-gaps-operator-build lt-demand-gaps-estimate lt-hydro-reservoirs-fetch lt-hydro-generation-fetch lt-hydro-inflow-build
+.PHONY: lt-co2-file lt-demand-gaps-fetch lt-demand-gaps-build lt-demand-gaps-operator-fetch lt-demand-gaps-operator-build lt-demand-gaps-estimate lt-hydro-reservoirs-fetch lt-hydro-generation-fetch lt-hydro-ror-fetch lt-hydro-inflow-build
 lt-co2-file:   ## Offline: PyPSA-Eur hourly CO2 file from the verified EEX proxy (YEARS=2023)
 	$(LT_PY) scripts/lt_co2_price_file.py --years $(or $(YEARS),2023)
 lt-hydro-reservoirs-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E weekly reservoir filling 2015-2025 for the LT zones (DRY=1 lists only; ONLY=SE02AC:2016,... retries)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py fetch $(if $(DRY),--dry-run,) $(if $(ONLY),--only $(ONLY),)
 lt-hydro-generation-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E reservoir hydro generation (A75 B12) 2022-2025 for the LT zones (DRY=1 lists only; ONLY=... retries)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py fetch-generation $(if $(DRY),--dry-run,) $(if $(ONLY),--only $(ONLY),)
+lt-hydro-ror-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E run-of-river generation (A75 B11) 2022-2025 for FI/NO/SE zones, comparison only (DRY=1 lists only; ONLY=... retries)
+	$(PY) scripts/lt_hydro_reservoir_fetch.py fetch-generation --ror $(if $(DRY),--dry-run,) $(if $(ONLY),--only $(ONLY),)
 lt-hydro-inflow-build: ## Offline: reservoir targets + implied weekly inflow (delta storage + B12 generation), model-vs-observed monthly shape, reshape factors for patch 0008 (NET=..., YEAR=2023)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py build
 	$(PY) scripts/lt_hydro_reservoir_fetch.py build-inflow

@@ -249,3 +249,10 @@ def test_shape_factors_refuse_unfit_observations():
     assert "missing" in h.shape_factors(model, {m: v for m, v in observed.items() if m != 7}, 0.25)[1]
     assert "not positive" in h.shape_factors(model, {**observed, 2: -1.0}, 0.25)[1]
     assert "model" in h.shape_factors({**model, 5: 0.0}, observed, 0.25)[1]
+
+
+def test_run_of_river_request_is_b11_for_nordic_zones_only():
+    r = CFG["run_of_river"]
+    assert r["psr_type"] == "B11" and set(r["zones"]) <= set(CFG["zones"])
+    assert all(z[:2] in ("FI", "NO", "SE") for z in r["zones"])
+    assert h.generation_params(EIC["SE03AC"], 2023, r["psr_type"])["psrType"] == "B11"
