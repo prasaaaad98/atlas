@@ -438,3 +438,7 @@ demo-gridstatus: ## Offline seven-day single-hub pilot using saved real fixtures
 
 gridstatus-preflight: ## OWNER-RUN: account limits; does not configure budget or fetch prices
 	$(PY) scripts/gridstatus_preflight.py
+lt-calibrate-fit: ## Offline: fit E3 calibration candidates on a hindcast run's fit years (RUN=atlas-hist-year-2023)
+	$(PY) scripts/lt_calibrate.py fit --run $(or $(RUN),atlas-hist-year-2023)
+lt-calibrate-score: ## Offline: score candidates on RUN for YEAR (IN_SAMPLE=1 for a fit year; FIT_RUN=.. to apply another run's fit)
+	$(PY) scripts/lt_calibrate.py score --run $(RUN) --year $(YEAR) $(if $(IN_SAMPLE),--in-sample,) $(if $(FIT_RUN),--fit-run $(FIT_RUN),)

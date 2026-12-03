@@ -1,0 +1,207 @@
+"""Fit and score LT price-shape calibration candidates (E3) on hindcast runs, offline.
+
+Why: ADR-E04/E09: fit on 2023, select on 2024 by battery-revenue error, test 2025 once. This script
+does the fit and the scoring with the same simulator and index check as the benchmark's evaluate
+task (compare.daily_rows + compare.hindcast_eval), on calibrated instead of raw model prices.
+Run with the pipelines venv from the repo root (offline; reads the local lake only):
+
+  python scripts/lt_calibrate.py fit   --run atlas-hist-year-2023 [--zone DE_LU]
+  python scripts/lt_calibrate.py score --run atlas-hist-year-2023 --year 2023 --in-sample [--methods ...]
+
+fit   writes local_only/lt/calibration/<calibration_version>/<run>/<zone>/<method>.json per candidate.
+score applies them to <run>'s model prices for --year and writes score_<year>_<label>.json + prints
+      the revenue table. A fit year must be scored with --in-sample (refused otherwise, and vice versa).
+Outputs stay local: artefacts are statistics of ENTSO-E prices (not redistributed).
+The lake's current pointers live in Postgres; while it is down a partition with several attempts is
+used only if all attempts are byte-identical (otherwise refused: start the control plane).
+"""
+import argparse
+import json
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import polars as pl
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "pipelines"))
+from atlas_pipelines.core.hashing import sha256_file  # noqa: E402
+from atlas_pipelines.core.manifest import read_pointer  # noqa: E402
+from atlas_pipelines.defs.lt_benchmark import TZ, load_runs  # noqa: E402
+from atlas_pipelines.defs.sim_entsoe import representative_specs  # noqa: E402
+from atlas_pipelines.lt import calibrate as cal  # noqa: E402
+from atlas_pipelines.lt import compare  # noqa: E402
+
+LAKE = REPO / "lake"
+OUT = REPO / "local_only/lt/calibration"
+
+
+def one_file(layer: str, asset: str, key: str) -> Path:
+    p = read_pointer(str(LAKE), f"{layer}.{asset}", key)
+    if p is not None:
+        path = LAKE / p["uri"]
+        if sha256_file(path) != p["content_hash"]:
+            raise ValueError(f"{asset} {key}: hash mismatch with its pointer")
+        return path
+    files = sorted((LAKE / layer / asset / f"date={key}").glob("attempt=*/part-0.parquet"))
+    if not files:
+        raise ValueError(f"{layer}.{asset} {key}: no partition (never filled)")
+    if len({sha256_file(f) for f in files}) != 1:
+        raise ValueError(f"{layer}.{asset} {key}: {len(files)} differing attempts; current pointer is in "
+                         "Postgres (start the control plane) ")
+    return files[0]
+
+
+def days_of(year: int):
+    d = date(year, 1, 1)
+    while d.year == year:
+        yield d
+        d += timedelta(days=1)
+
+
+def joined_for(run: dict, slug: str, zone: str, masked: bool = True) -> pl.DataFrame:
+    """Hourly model vs observed for the run's window; masked hours removed unless masked=False
+    (calibration must see complete days; the mask is then applied before any metric)."""
+    first = datetime.fromisoformat(run["first_utc"].replace("Z", "+00:00"))
+    model = pl.read_parquet(one_file("silver", f"lt_model_prices__{slug}", first.date().isoformat()))
+    last = first + timedelta(hours=run["hours"] - 1)
+    obs_days, d = [], first.date() - timedelta(days=1)          # local days straddle UTC midnight
+    while d <= last.date() + timedelta(days=1):
+        try:
+            obs_days.append(pl.read_parquet(one_file("silver", f"power_prices__entsoe_{zone.lower()}", d.isoformat())))
+        except ValueError:
+            if first.date() <= d <= last.date():
+                raise
+        d += timedelta(days=1)
+    observed = pl.concat(obs_days, how="diagonal_relaxed")
+    joined, checks = compare.join_zone(model, observed, zone, run["zones"][zone]["bus"], first, run["hours"])
+    failed = [c for c in checks if not c.passed]
+    if failed:
+        raise ValueError(f"join failed: {[(c.check_name, c.metrics) for c in failed]}")
+    if masked:
+        joined, _ = compare.apply_mask(joined, mask_of(run))
+    return joined
+
+
+def mask_of(run: dict) -> set:
+    if not run.get("masked_hours"):
+        return set()
+    return compare.load_mask(json.loads((REPO / run["masked_hours"]).read_text()))
+
+
+def index_for(zone: str, year: int) -> pl.DataFrame:
+    return pl.concat([pl.read_parquet(one_file("gold", f"sim_daily__entsoe_{zone.lower()}", d.isoformat()))
+                      for d in days_of(year)], how="diagonal_relaxed")
+
+
+def index_total(index: pl.DataFrame, spec: str) -> float | None:
+    ix = index.filter((pl.col("foresight") == "perfect") & (pl.col("price_source") == "actual") & (pl.col("spec_id") == spec))
+    return float(ix["revenue"].sum()) if ix.height else None
+
+
+def cmd_fit(args, cfg, runs) -> int:
+    run = runs[args.run]
+    joined = joined_for(run, args.run.replace("-", "_"), args.zone)
+    fit_years = cfg["split"]["fit_years"]
+    pairs = joined.filter(pl.col("interval_start_utc").dt.year().is_in(fit_years)).select("interval_start_utc", "model", "observed")
+    out = OUT / cfg["calibration_version"] / args.run / args.zone
+    out.mkdir(parents=True, exist_ok=True)
+    for method in cfg["candidates"]:
+        art = cal.fit(method, pairs, cfg, args.zone, fit_years)
+        art["run"] = args.run
+        (out / f"{method}.json").write_text(cal.dumps(art), encoding="utf-8")
+        print(f"fit {method}: {art['training_hours']} hours, pairs sha256 {art['training_pairs_sha256'][:12]}")
+    print(f"written to {out}")
+    return 0
+
+
+def cmd_score(args, cfg, runs) -> int:
+    run = runs[args.run]
+    full = joined_for(run, args.run.replace("-", "_"), args.zone, masked=False)
+    full = full.filter(pl.col("interval_start_utc").dt.year() == args.year)
+    joined, _ = compare.apply_mask(full, mask_of(run))     # metrics never see estimated-input hours
+    art_dir = OUT / cfg["calibration_version"] / (args.fit_run or args.run) / args.zone
+    index = index_for(args.zone, args.year)
+    try:
+        prev = index_for(args.zone, args.year - 1)
+    except ValueError:
+        prev = None                                       # naive forecast unavailable; reported as such
+    specs = representative_specs()
+    result = {"run": args.run, "fit_run": args.fit_run or args.run, "zone": args.zone, "year": args.year,
+              "calibration_version": cfg["calibration_version"], "methods": {}}
+    for method in args.methods or list(cfg["candidates"]):
+        art = json.loads((art_dir / f"{method}.json").read_text(encoding="utf-8"))
+        label = cal.score_label(art, args.year, args.in_sample)
+        c_full = cal.apply(art, full.select("interval_start_utc", "model"))
+        c = c_full.filter(pl.col("interval_start_utc").is_in(joined["interval_start_utc"].implode()))
+        if c["interval_start_utc"].to_list() != joined["interval_start_utc"].to_list():
+            raise ValueError(f"{method}: calibrated hours do not align with the compared hours")
+        cj = joined.with_columns(c["calibrated"].alias("model"))
+        daily, dchecks = compare.daily_rows(cj, compare.complete_days(cj, TZ), specs, [f"lt-cal:{method}"])
+        rows, echecks = compare.hindcast_eval(daily, index, args.zone, args.year)
+        blocking = [x for x in dchecks + echecks if x.severity == "blocking" and not x.passed]
+        if blocking:
+            raise ValueError(f"{method}: blocking checks failed: {[(x.check_name, x.metrics) for x in blocking][:3]}")
+        m = {(r["spec_id"], r["metric"]): r["value"] for r in rows.iter_rows(named=True)}
+        per_spec = {}
+        for s in specs:
+            sid = s.spec_id
+            entry = {k: m.get((sid, k)) for k in ("days_compared", "revenue_model_perfect_eur_per_mw",
+                     "index_revenue_same_days_eur_per_mw", "revenue_error_model_vs_observed",
+                     "capture_model_decided", "tb2_ratio_model_to_observed")}
+            naive = index_total(prev, sid) if prev is not None else None
+            if naive is not None:
+                rule, _ = cal.pass_rule(entry["revenue_model_perfect_eur_per_mw"], entry["index_revenue_same_days_eur_per_mw"],
+                                        naive, index_total(index, sid))
+                entry["pass_rule"] = rule
+            per_spec[sid] = entry
+        result["methods"][method] = {"label": label, "artefact_training_sha256": art["training_pairs_sha256"],
+                                     "distribution": cal.distribution_checks(c, joined), "specs": per_spec,
+                                     "daily_price_smape": m.get((None, "daily_price_smape"))}
+    out = OUT / cfg["calibration_version"] / args.run / args.zone / f"score_{args.year}_{'in_sample' if args.in_sample else 'out_of_sample'}.json"
+    out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"{args.run} {args.zone} {args.year} ({'in sample' if args.in_sample else 'OUT OF SAMPLE'})")
+    print(f"{'method':18} {'spec':10} {'rev err':>8} {'capture':>8} {'TB2 ratio':>9} {'naive err':>9} {'pass':>5}")
+    for method, r in result["methods"].items():
+        for sid, e in r["specs"].items():
+            pr = e.get("pass_rule") or {}
+            ok = (pr.get("within_tolerance") and pr.get("beats_naive")) if pr else None
+            print(f"{method:18} {sid:10} {e['revenue_error_model_vs_observed']:+8.1%} {e['capture_model_decided']:8.1%} "
+                  f"{e['tb2_ratio_model_to_observed']:9.2f} {pr.get('naive_error', float('nan')):+9.1%} {str(ok):>5}")
+        d = r["distribution"]
+        print(f"{'':18} mean {d['mean_calibrated']:.1f}/{d['mean_observed']:.1f}  std {d['std_calibrated']:.1f}/{d['std_observed']:.1f}"
+              f"  negative h {d['negative_hours_calibrated']}/{d['negative_hours_observed']}  (calibrated/observed)")
+    print(f"written to {out}")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    f = sub.add_parser("fit")
+    s = sub.add_parser("score")
+    for sp in (f, s):
+        sp.add_argument("--run", required=True)
+        sp.add_argument("--zone", default="DE_LU")
+    s.add_argument("--year", type=int, required=True)
+    s.add_argument("--in-sample", action="store_true", help="required when --year is a fit year")
+    s.add_argument("--fit-run", help="run whose artefacts to apply (default: --run)")
+    s.add_argument("--methods", nargs="*")
+    args = p.parse_args()
+    cfg = yaml.safe_load((REPO / "config/lt/calibration.yaml").read_text(encoding="utf-8"))
+    if cfg.get("version") != 1:
+        raise SystemExit("config/lt/calibration.yaml: version 1 required")
+    runs = load_runs()
+    if args.run not in runs:
+        print(f"unknown run {args.run!r}", file=sys.stderr)
+        return 2
+    try:
+        return {"fit": cmd_fit, "score": cmd_score}[args.cmd](args, cfg, runs)
+    except (ValueError, OSError, KeyError) as exc:
+        print(f"calibrate {args.cmd} failed: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
