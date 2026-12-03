@@ -306,3 +306,24 @@ def implied_inflow(storage: dict[datetime, float], gen: dict[datetime, dict], pu
             continue
         out[week] = storage[nxt] - storage[w] + g - p
     return out
+
+
+def shape_factors(model: dict[int, float], observed: dict[int, float],
+                  max_annual_rel_diff: float) -> tuple[dict[int, float] | None, str | None]:
+    """Monthly factors that give the model's inflow the observed seasonal shape and keep its annual
+    total: factor[m] = (observed[m] / observed total) / (model[m] / model total), so
+    sum(model[m] * factor[m]) = model total. Returns (None, reason) when the observation is not fit
+    to use: a month missing, a month not positive (lower-bound inflow came out <= 0: storage and
+    generation likely cover different plants), a model month without inflow, or annual totals
+    further apart than max_annual_rel_diff."""
+    months = range(1, 13)
+    if set(observed) != set(months):
+        return None, f"observed months missing: {sorted(set(months) - set(observed))}"
+    if any(observed[m] <= 0 for m in months):
+        return None, f"observed inflow not positive in months {[m for m in months if observed[m] <= 0]}"
+    if set(model) != set(months) or any(model[m] <= 0 for m in months):
+        return None, "model inflow missing or zero in a month"
+    so, sm = sum(observed.values()), sum(model.values())
+    if abs(so / sm - 1) > max_annual_rel_diff:
+        return None, f"observed/model annual inflow {so / sm:.2f} outside 1 +- {max_annual_rel_diff}"
+    return {m: (observed[m] / so) / (model[m] / sm) for m in months}, None

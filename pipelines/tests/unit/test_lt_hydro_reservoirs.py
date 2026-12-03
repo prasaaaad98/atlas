@@ -217,3 +217,35 @@ def test_implied_inflow_is_storage_change_plus_generation_and_skips_gaps():
     assert w1 not in h.implied_inflow(s, g, None, CET, "end")         # incomplete generation: omitted, not filled
     with pytest.raises(ValueError):
         h.implied_inflow(s, g, None, CET, "middle")
+
+
+# --- seasonal reshape factors (patch 0008) ----------------------------------------------------
+
+def _monthly(hourly):
+    out = {}
+    for t, v in hourly.items():
+        out[t.month] = out.get(t.month, 0.0) + v
+    return out
+
+
+@needs_gen
+def test_shape_factors_keep_the_model_total_and_take_the_observed_shape():
+    observed = _monthly(gen("SE03AC", 2023).generation)              # a real, positive monthly profile
+    model = {m: float(sum(1 for t in gen("SE03AC", 2023).generation if t.month == m)) * 1300 for m in range(1, 13)}
+    f, why = h.shape_factors(model, observed, 0.25)                  # model: flat in time, same total within 25%
+    assert why is None
+    shaped = {m: model[m] * f[m] for m in model}
+    assert sum(shaped.values()) == pytest.approx(sum(model.values()))
+    for m in model:
+        assert shaped[m] / sum(shaped.values()) == pytest.approx(observed[m] / sum(observed.values()))
+
+
+@needs_gen
+def test_shape_factors_refuse_unfit_observations():
+    observed = _monthly(gen("SE03AC", 2023).generation)
+    model = dict(observed)
+    assert h.shape_factors(model, {m: v * 1.2 for m, v in observed.items()}, 0.25)[1] is None
+    assert "outside" in h.shape_factors(model, {m: v * 1.3 for m, v in observed.items()}, 0.25)[1]
+    assert "missing" in h.shape_factors(model, {m: v for m, v in observed.items() if m != 7}, 0.25)[1]
+    assert "not positive" in h.shape_factors(model, {**observed, 2: -1.0}, 0.25)[1]
+    assert "model" in h.shape_factors({**model, 5: 0.0}, observed, 0.25)[1]

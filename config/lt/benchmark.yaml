@@ -45,3 +45,17 @@ runs:
       DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
       ES: {bus: ES00AC, note: "mainland node; island nodes excluded"}
       SE3: {bus: SE03AC}
+
+  # Same year with observed reservoir levels AND observed seasonal inflow shape (patches 0007+0008);
+  # compared with the -hydro run to measure the inflow change alone.
+  atlas-hist-year-2023-hydro-inflow:
+    pypsa_config: config/lt/pypsa/atlas-hist-year-2023-hydro-inflow.yaml
+    network: local_only/lt/pypsa-eur/results/atlas-hist-year-2023-hydro-inflow/networks/solved_2050.nc
+    first_utc: "2023-01-01T00:00:00Z"
+    hours: 8760
+    currency: EUR
+    masked_hours: local_only/lt/demand-supplement/entsoe-demand-gaps-20261203T030728Z/masked_hours.json
+    zones:
+      DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
+      ES: {bus: ES00AC, note: "mainland node; island nodes excluded"}
+      SE3: {bus: SE03AC}

@@ -56,3 +56,13 @@ generation:
   years: [2022, 2023, 2024, 2025]
   zones: [AT00AC, CH00AC, ES00AC, FI00AC, FR00AC, PT00AC, NOS1AC, NOS2AC, NOM1AC, NON1AC, NOS5AC,
           SE01AC, SE02AC, SE03AC, SE04AC]
+
+# Seasonal reshape of the model's reservoir inflow (patch 0008, ADR-E08 follow-up; owner approved
+# 2026-12-03). Per zone and year the model's hourly inflow is multiplied by a monthly factor
+# (observed monthly share / model monthly share), which keeps the model's annual total and moves
+# its timing to the observed one. A zone is reshaped only if its observed implied inflow passes all
+# of: every month of the year computed, every month positive, observed annual total within
+# max_annual_rel_diff of the model's (same plants covered). Others keep upstream inflow (reported).
+inflow_shape:
+  reading: end                     # weekly level = level at the end of its week (fewer negative weeks)
+  max_annual_rel_diff: 0.25        # owner set 2026-12-03

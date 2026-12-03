@@ -23,6 +23,9 @@ from the repo root.
          - pumping, under both readings of the weekly value (level at week end / week start). Writes
          inflow_weekly.csv, inflow_monthly.csv and inflow_report.json next to targets.csv. Weeks
          without complete inputs are omitted and counted, never filled.
+  build-inflow-shape --year Y  offline, after scripts/lt_hydro_inflow_compare.py: monthly factors
+         (observed share / model share) for zones passing config inflow_shape -> inflow_shape_Y.csv,
+         read by PyPSA-Eur patch 0008 (config atlas.hydro_inflow_shape.file).
   build  offline: verifies each saved file against its SHA-256, parses local calendar weeks, merges
          years (a boundary week must agree), checks NO/SE zone sums against the country totals and
          writes local_only/lt/hydro-reservoirs/<newest raw dir>/targets.csv (zone, week, stored MWh,
@@ -322,6 +325,55 @@ def build_inflow(args) -> int:
     return 1 if problems else 0
 
 
+def build_inflow_shape(args) -> int:
+    """Monthly inflow factors for PyPSA-Eur patch 0008 from the model-vs-observed comparison
+    (scripts/lt_hydro_inflow_compare.py): zones that pass config inflow_shape get factors; the rest
+    are listed with the reason and keep upstream inflow."""
+    import csv
+    from collections import defaultdict
+
+    cfg = load_config()
+    sc = cfg["inflow_shape"]
+    builds = sorted(d for d in OUT_ROOT.glob("entsoe-hydro-reservoirs-*")
+                    if (d / f"inflow_compare_{args.year}_{sc['reading']}.csv").exists())
+    if not builds:
+        print(f"no inflow_compare_{args.year}_{sc['reading']}.csv; run make lt-hydro-inflow-build first")
+        return 1
+    out = builds[-1]
+    src = out / f"inflow_compare_{args.year}_{sc['reading']}.csv"
+    model, observed = defaultdict(dict), defaultdict(dict)
+    with open(src, encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            m = int(r["month"])
+            model[r["zone"]][m] = float(r["model_mwh"])
+            if r["observed_mwh"] not in ("", "nan", "NaN"):
+                observed[r["zone"]][m] = float(r["observed_mwh"])
+    rows, report = [], {}
+    for zone in sorted(model):
+        factors, why = h.shape_factors(model[zone], observed.get(zone, {}), sc["max_annual_rel_diff"])
+        report[zone] = {"reshaped": factors is not None, "reason": why,
+                        "model_twh": round(sum(model[zone].values()) / 1e6, 3),
+                        "observed_twh": round(sum(observed.get(zone, {}).values()) / 1e6, 3)}
+        for m, fac in sorted((factors or {}).items()):
+            rows.append({"zone": zone, "year": args.year, "month": m, "factor": round(fac, 6)})
+    if not rows:
+        print("no zone passed the inflow_shape checks; nothing written")
+        return 1
+    path = out / f"inflow_shape_{args.year}.csv"
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        wr = csv.DictWriter(f, fieldnames=list(rows[0]))
+        wr.writeheader()
+        wr.writerows(rows)
+    (out / f"inflow_shape_{args.year}_report.json").write_text(json.dumps(
+        {"code_version": h.CODE_VERSION, "source": str(src.relative_to(REPO)), "config": sc, "zones": report},
+        indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for zone, r in report.items():
+        print(f"{zone}: reshaped={r['reshaped']} model={r['model_twh']} TWh observed={r['observed_twh']} TWh"
+              + (f"  ({r['reason']})" if r["reason"] else ""))
+    print(f"wrote {path} ({len(rows)} rows)")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -333,9 +385,11 @@ def main():
     g.add_argument("--only", help="comma-separated label:year requests to (re)fetch, e.g. SE03AC:2023")
     sub.add_parser("build")
     sub.add_parser("build-inflow")
+    s = sub.add_parser("build-inflow-shape")
+    s.add_argument("--year", type=int, required=True)
     args = p.parse_args()
     return {"fetch": fetch, "fetch-generation": fetch_generation, "build": build,
-            "build-inflow": build_inflow}[args.cmd](args)
+            "build-inflow": build_inflow, "build-inflow-shape": build_inflow_shape}[args.cmd](args)
 
 
 if __name__ == "__main__":

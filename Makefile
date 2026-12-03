@@ -217,10 +217,11 @@ lt-hydro-reservoirs-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E weekly r
 	$(PY) scripts/lt_hydro_reservoir_fetch.py fetch $(if $(DRY),--dry-run,) $(if $(ONLY),--only $(ONLY),)
 lt-hydro-generation-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E reservoir hydro generation (A75 B12) 2022-2025 for the LT zones (DRY=1 lists only; ONLY=... retries)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py fetch-generation $(if $(DRY),--dry-run,) $(if $(ONLY),--only $(ONLY),)
-lt-hydro-inflow-build: ## Offline: reservoir targets + implied weekly inflow (delta storage + B12 generation), then model-vs-observed monthly shape (NET=..., YEAR=2023)
+lt-hydro-inflow-build: ## Offline: reservoir targets + implied weekly inflow (delta storage + B12 generation), model-vs-observed monthly shape, reshape factors for patch 0008 (NET=..., YEAR=2023)
 	$(PY) scripts/lt_hydro_reservoir_fetch.py build
 	$(PY) scripts/lt_hydro_reservoir_fetch.py build-inflow
 	$(LT_PY) scripts/lt_hydro_inflow_compare.py $(or $(NET),local_only/lt/pypsa-eur/results/atlas-hist-year-2023/networks/solved_2050.nc) $(or $(YEAR),2023)
+	$(PY) scripts/lt_hydro_reservoir_fetch.py build-inflow-shape --year $(or $(YEAR),2023)
 lt-demand-gaps-fetch: ## OWNER-RUN, network, ENTSOE_TOKEN: ENTSO-E load for the days missing in PyPSA-Eur's 2023 demand (DRY=1 lists only)
 	$(PY) scripts/lt_demand_gap_fetch.py fetch $(if $(DRY),--dry-run,)
 lt-demand-gaps-build: ## Offline: overlap check + demand supplement from the latest fetch (never fills)
