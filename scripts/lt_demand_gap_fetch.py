@@ -1,0 +1,150 @@
+"""Supplement PyPSA-Eur's 2023 demand archive where it is missing, from ENTSO-E (never filled).
+
+Why: the full-year 2023 run fails on 15 missing demand hours (docs/architecture/lt-e2-full-year-inputs.md);
+ADR-E07 forbids interpolation. Run with the pipelines venv from the repo root.
+
+  fetch  OWNER-RUN, network, ENTSOE_TOKEN (env or .env; never printed): finds the gaps offline from the
+         local archive, then requests ENTSO-E 6.1.A Actual Total Load for each (country, UTC day) with
+         gaps (13 requests for 2023) through the entsoe limit key. Saves every response unchanged with a
+         .meta.json (redacted URL, status, outcome class, SHA-256) into a new
+         local_only/lt/raw/entsoe-demand-gaps-<utc stamp>/ directory; never overwrites.
+  build  offline: verifies each saved file against its SHA-256, runs the overlap (definition) check per
+         country-day, writes the supplement (only gap hours that pass) and a report into
+         local_only/lt/demand-supplement/<raw dir name>/. Unresolved hours are listed, not filled.
+
+Data stays local (ENTSO-E data is not redistributed; local_only is gitignored).
+"""
+import argparse
+import csv
+import json
+import os
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "pipelines"))
+from atlas_pipelines.lt import demand_gaps as g  # noqa: E402
+
+RAW_ROOT = REPO / "local_only/lt/raw"
+OUT_ROOT = REPO / "local_only/lt/demand-supplement"
+
+
+def load_inputs():
+    cfg = yaml.safe_load((REPO / "config/lt/demand_gaps.yaml").read_text())
+    if cfg.get("version") != 1:
+        raise ValueError("config/lt/demand_gaps.yaml: unsupported version")
+    countries = yaml.safe_load((REPO / cfg["pypsa_config"]).read_text())["countries"]
+    missing_eic = sorted(set(countries) - set(cfg["eic"]))
+    if missing_eic:
+        raise ValueError(f"no EIC configured for {missing_eic}")
+    archives = [g.read_archive(str(REPO / cfg["archive"][k]), countries, cfg["year"]) for k in ("entsoe", "opsd", "neso")]
+    load = g.combined_load(archives, countries, cfg["year"])
+    return cfg, countries, load, g.find_gaps(load, countries)
+
+
+def stem(country: str, day: date) -> str:
+    return f"{country}_{day.isoformat()}_A65_A16"
+
+
+def fetch(args) -> int:
+    from atlas_pipelines.cli import _load_dotenv
+    from atlas_pipelines.core.hashing import sha256_bytes
+    from atlas_pipelines.core.http import RateLimiter, http_get
+    from atlas_pipelines.core.limits import load_limit
+    from atlas_pipelines.core.markets import iso_utc
+    from atlas_pipelines.sources.entsoe import day_ahead as da
+
+    cfg, _, _, gaps = load_inputs()
+    reqs = g.requests_for(gaps)
+    print(f"{len(gaps)} missing hours -> {len(reqs)} requests")
+    if args.dry_run:
+        for c, d in reqs:
+            print(f"  {c} {d}  {g.request_params(cfg['eic'][c], d)}")
+        return 0
+    _load_dotenv(REPO / ".env", ("ENTSOE_TOKEN",))
+    token = os.environ.get("ENTSOE_TOKEN")
+    if not token:
+        print("ENTSOE_TOKEN is not set (environment or .env)")
+        return 2
+    out = RAW_ROOT / f"entsoe-demand-gaps-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    out.mkdir(parents=True, exist_ok=False)
+    limiter = RateLimiter(load_limit("entsoe", REPO / "config" / "limits").rpm)
+    failures = 0
+    for c, d in reqs:
+        res = http_get(da.BASE_URL, {**g.request_params(cfg["eic"][c], d), "securityToken": token},
+                       limiter=limiter, secret_params=("securityToken",))
+        print(f"{c} {d}: {res.status} {res.outcome} {res.error_class or ''}")
+        meta = {"source": "entsoe", "country": c, "eic": cfg["eic"][c], "utc_day": d.isoformat(),
+                "item": "6.1.A Actual Total Load (A65/A16)", "url": res.url_redacted, "http_status": res.status,
+                "outcome": res.outcome, "error_class": res.error_class, "detail": res.detail,
+                "fetched_at": iso_utc(datetime.now(timezone.utc)), "code_version": g.CODE_VERSION}
+        if res.outcome != "unknown":
+            (out / f"{stem(c, d)}.xml").write_bytes(res.body)
+            meta.update(sha256=sha256_bytes(res.body), bytes=len(res.body))
+        (out / f"{stem(c, d)}.meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        failures += res.outcome != "succeeded"
+    print(f"saved to {out}  (failed or unknown: {failures}); next: python scripts/lt_demand_gap_fetch.py build")
+    return 0 if failures == 0 else 1
+
+
+def build(args) -> int:
+    from atlas_pipelines.core.hashing import sha256_bytes
+
+    cfg, countries, load, gaps = load_inputs()
+    raw = args.raw_dir or max(RAW_ROOT.glob("entsoe-demand-gaps-*"), default=None)
+    if raw is None:
+        print("no local_only/lt/raw/entsoe-demand-gaps-* directory; run fetch first")
+        return 2
+    docs, integrity = {}, []
+    for c, d in g.requests_for(gaps):
+        body, meta_path = raw / f"{stem(c, d)}.xml", raw / f"{stem(c, d)}.meta.json"
+        if not meta_path.exists() or not body.exists():
+            continue
+        meta = json.loads(meta_path.read_text())
+        data = body.read_bytes()
+        if meta.get("sha256") != sha256_bytes(data) or meta.get("outcome") != "succeeded":
+            integrity.append({"country": c, "utc_day": d.isoformat(), "reason": "hash mismatch or not succeeded"})
+            continue
+        docs[(c, d)] = {"raw": data, "sha256": meta["sha256"], "file": body.relative_to(REPO).as_posix()}
+    rows, unresolved, checks = g.build_supplement(gaps, docs, load, cfg)
+    out = OUT_ROOT / raw.name
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / "supplement.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["utc", "country", "load_mw", "source_file", "source_sha256", "method"])
+        w.writeheader()
+        for r in rows:
+            w.writerow({**r, "utc": r["utc"].strftime("%Y-%m-%d %H:%M:%S"), "load_mw": repr(r["load_mw"])})
+    report = {"code_version": g.CODE_VERSION, "year": cfg["year"], "raw_dir": raw.relative_to(REPO).as_posix(),
+              "gap_hours": len(gaps), "supplied": len(rows), "unresolved": unresolved,
+              "integrity_failures": integrity, "requests": checks,
+              "tolerance_rel": cfg["tolerance_rel"], "min_overlap_hours": cfg["min_overlap_hours"],
+              "eic_source": cfg["eic_source"]}
+    (out / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    for r in checks:
+        ov = r.get("overlap") or {}
+        print(f"{r['country']} {r['utc_day']}: {r['result']}  compared={ov.get('hours_compared')} "
+              f"max_rel_diff={ov.get('max_rel_diff')}")
+    print(f"supplied {len(rows)} of {len(gaps)} missing hours; unresolved {len(unresolved)}; written to {out}")
+    return 0 if not unresolved and not integrity else 1
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    f = sub.add_parser("fetch", help="OWNER-RUN: request ENTSO-E load for days with gaps")
+    f.add_argument("--dry-run", action="store_true", help="list the requests without network")
+    b = sub.add_parser("build", help="offline: overlap check and supplement file")
+    b.add_argument("--raw-dir", type=Path)
+    args = p.parse_args()
+    try:
+        return fetch(args) if args.cmd == "fetch" else build(args)
+    except (ValueError, OSError, KeyError) as exc:
+        print(f"demand gap {args.cmd} failed: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,41 @@
+# LT full-year demand: supplement upstream PyPSA-Eur's demand archive only where it is missing,
+# from the same operator source (ENTSO-E Actual Total Load, 6.1.A), never by interpolation.
+# Read by atlas_pipelines.lt.demand_gaps and scripts/lt_demand_gap_fetch.py.
+# Design: docs/architecture/lt-e2-full-year-inputs.md; decision: ADR-E07 decision 6.
+# Invariant: a fetched hour is used only if the same country-day's other hours match the archive
+# within tolerance (proves same area and definition); otherwise the hour stays missing.
+version: 1
+year: 2023
+pypsa_config: config/lt/pypsa/atlas-hist-week-2023.yaml   # countries are read from here
+
+# Archive files upstream combines in build_electricity_demand (entsoe > opsd > neso; zero = missing).
+archive:
+  entsoe: local_only/lt/pypsa-eur/data/entsoe_electricity_demand/archive/2026-02-02/electricity_demand_entsoe_raw.csv
+  opsd: local_only/lt/pypsa-eur/data/opsd_electricity_demand/archive/2026-02-02/electricity_demand_opsd_raw.csv
+  neso: local_only/lt/pypsa-eur/data/neso_electricity_demand/archive/2026-02-02/electricity_demand_neso_raw.csv
+
+# Request domain per country: the EIC entsoe-py resolves for query_load(<country>), which is what
+# upstream's retrieve_entsoe_electricity_demand.py called to build the archive. Read from
+# entsoe.mappings.lookup_area in the pinned PyPSA env (entsoe-py 0.8.1), 2026-12-03.
+eic_source: entsoe-py 0.8.1 entsoe.mappings.lookup_area
+eic:
+  AT: 10YAT-APG------L
+  BE: 10YBE----------2
+  CH: 10YCH-SWISSGRIDZ
+  CZ: 10YCZ-CEPS-----N
+  DE: 10Y1001A1001A83F
+  DK: 10Y1001A1001A65H
+  ES: 10YES-REE------0
+  FI: 10YFI-1--------U
+  FR: 10YFR-RTE------C
+  LU: 10YLU-CEGEDEL-NQ
+  NL: 10YNL----------L
+  'NO': 10YNO-0--------C
+  PL: 10YPL-AREA-----S
+  PT: 10YPT-REN------W
+  SE: 10YSE-1--------K
+
+# Overlap (definition) check per country-day: hours present in both the archive and the fetch,
+# excluding the gap hours themselves.
+tolerance_rel: 0.01
+min_overlap_hours: 12
