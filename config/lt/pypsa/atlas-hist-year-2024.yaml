@@ -35,6 +35,12 @@ snapshots:
   start: "2024-01-01 00:00"
   end: "2024-12-31 23:00"
 
+# 2024 is a leap year: upstream's default enable.drop_leap_day: true silently removes 29 February
+# (first solve 2026-12-04 had 8,760 h; the benchmark's snapshot_count check refused it). A hindcast
+# must model every observed day, so the leap day is kept.
+enable:
+  drop_leap_day: false
+
 electricity:
   # Historical dispatch: fleet is fixed, nothing may be built by the optimiser.
   extendable_carriers:

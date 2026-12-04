@@ -192,3 +192,26 @@ def test_index_without_a_compared_day_duplicates_or_mismatch_fail(evaluated):
     off = index.with_columns(pl.when((pl.col("local_date") == date(2023, 1, 18)) & (pl.col("foresight") == "perfect"))
                              .then(pl.col("revenue") + 1).otherwise(pl.col("revenue")).alias("revenue"))
     assert not {c.check_name: c.passed for c in C.hindcast_eval(daily, off, "DE_LU", 2023)[1]}["index_reconciles"]
+
+
+def test_every_run_models_exactly_the_hours_the_benchmark_expects():
+    """2026-12-04: the 2024 solve dropped 29 February (upstream default enable.drop_leap_day: true) and
+    was only caught after a 3.6 h solve by the export's snapshot_count check. Catch it from config."""
+    from datetime import datetime
+
+    import yaml
+
+    repo = Path(B.__file__).resolve().parents[3]
+    upstream = repo / "local_only/lt/pypsa-eur/config/config.default.yaml"
+    default_drop = yaml.safe_load(upstream.read_text())["enable"]["drop_leap_day"] if upstream.exists() else True
+    for name, run in B.load_runs().items():
+        pcfg = yaml.safe_load((repo / run["pypsa_config"]).read_text())
+        start = datetime.fromisoformat(pcfg["snapshots"]["start"])
+        end = datetime.fromisoformat(pcfg["snapshots"]["end"])
+        assert pcfg["snapshots"].get("inclusive", "both") == "both", f"{name}: only inclusive=both is handled here"
+        hours, t = 0, start
+        drop = (pcfg.get("enable") or {}).get("drop_leap_day", default_drop)
+        while t <= end:
+            hours += not (drop and t.month == 2 and t.day == 29)
+            t += timedelta(hours=1)
+        assert hours == run["hours"], f"{name}: PyPSA-Eur models {hours} h, benchmark expects {run['hours']}"
