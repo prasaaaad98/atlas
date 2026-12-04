@@ -169,3 +169,98 @@ def test_score_window_is_pre_registered_and_never_crosses_years():
         cal.score_window(rev, 2025)
     with pytest.raises(ValueError, match="no previous-year day"):
         cal.previous_period(date(2024, 2, 29), date(2024, 3, 31))     # a leap day has no 2023 twin
+
+
+# ---------------------------------------------------------------------------------------------
+# lt-cal-2 system-state candidates, on the REAL 2023 hindcast (model prices + model state at DE00AC,
+# written by the Atlas benchmark run, lt-export-2) against REAL observed DE_LU prices.
+
+def _lake_file(asset_dir: str, key: str):
+    from conftest import REPO
+    from atlas_pipelines.core.hashing import sha256_file
+
+    files = sorted((REPO / "lake/silver" / asset_dir / f"date={key}").glob("attempt=*/part-0.parquet"))
+    if not files or len({sha256_file(f) for f in files}) != 1:
+        pytest.skip(f"{asset_dir}: real lt-export-2 output is local-only (absent or ambiguous)")
+    return files[0]
+
+
+@pytest.fixture(scope="module")
+def state_pairs():
+    """Jan-Jun 2023 DE_LU: real model price + model state vs real observed price (complete days)."""
+    model = pl.read_parquet(_lake_file("lt_model_prices__atlas_hist_year_2023", "2023-01-01")).filter(pl.col("bus") == "DE00AC")
+    state = pl.read_parquet(_lake_file("lt_model_state__atlas_hist_year_2023", "2023-01-01")).filter(pl.col("bus") == "DE00AC")
+    obs = observed("DE_LU", date(2023, 1, 2), 180).filter(pl.col("interval_minutes") == 60)
+    df = (obs.select("interval_start_utc", pl.col("price").alias("observed"))
+          .join(model.select("interval_start_utc", pl.col("price").alias("model")), on="interval_start_utc")
+          .join(state.select("interval_start_utc", *cal.STATE_INPUTS), on="interval_start_utc")
+          .sort("interval_start_utc"))
+    return full_days(df)
+
+
+SCFG = {"calibration_version": "test", "seasons": {"all": list(range(1, 13))}, "min_fit_hours_per_season": 100,
+        "candidates": {"regression_system_state": {}, "daily_shape_state": {"knots": 201},
+                       "scarcity_adder": {"knots": 201, "surplus_threshold_gw": 0.1, "surplus_bins": 5,
+                                          "margin_bins": 10, "min_bin_hours": 50},
+                       "daily_shape_state_adder": {"knots": 201, "surplus_threshold_gw": 0.1, "surplus_bins": 5,
+                                                   "margin_bins": 10, "min_bin_hours": 50}}}
+
+
+def test_state_methods_refuse_missing_or_bad_state(state_pairs):
+    with pytest.raises(ValueError, match="need columns"):
+        cal.fit("regression_system_state", state_pairs.drop("storage_soc_frac"), SCFG, "DE_LU", [2023])
+    hole = state_pairs.with_columns(pl.when(pl.int_range(pl.len()) == 7).then(None)
+                                    .otherwise(pl.col("residual_load_mw")).alias("residual_load_mw"))
+    with pytest.raises(ValueError, match="never filled"):
+        cal.fit("daily_shape_state", hole, SCFG, "DE_LU", [2023])
+    art = cal.fit("regression_system_state", state_pairs, SCFG, "DE_LU", [2023])
+    with pytest.raises(ValueError, match="need columns"):           # applying also needs the state
+        cal.apply(art, state_pairs.select("interval_start_utc", "model"))
+
+
+def test_regression_refuses_a_constant_feature(state_pairs):
+    flat = state_pairs.with_columns(pl.lit(0.5).alias("storage_soc_frac"))   # collinear with the intercept
+    with pytest.raises(ValueError, match="rank"):
+        cal.fit("regression_system_state", flat, SCFG, "DE_LU", [2023])
+
+
+def test_regression_is_unbiased_in_sample(state_pairs):
+    art = cal.fit("regression_system_state", state_pairs, SCFG, "DE_LU", [2023])
+    c = cal.apply(art, state_pairs.drop("observed"))
+    assert abs(float((c["calibrated"] - state_pairs["observed"]).mean())) < 1e-6    # OLS with intercept
+
+
+def test_daily_shape_state_keeps_the_mapped_daily_level(state_pairs):
+    """Within-day terms are deviations (sum to zero per day), so each day's mean is the level map."""
+    art = cal.fit("daily_shape_state", state_pairs, SCFG, "DE_LU", [2023])
+    c = cal.apply(art, state_pairs.drop("observed"))
+    day = pl.col("interval_start_utc").dt.date()
+    means = c.group_by(day.alias("d")).agg(pl.col("calibrated").mean(), pl.col("model").mean()).sort("d")
+    mapped = cal._qm_apply(means["model"].to_numpy(), art["params"]["all"]["level"])
+    assert np.allclose(means["calibrated"].to_numpy(), mapped, atol=1e-9)
+
+
+@pytest.mark.parametrize("method", ["scarcity_adder", "daily_shape_state_adder"])
+def test_adder_removes_the_in_sample_mean_residual_of_every_bin(state_pairs, method):
+    art = cal.fit(method, state_pairs, SCFG, "DE_LU", [2023])
+    p = art["params"]["all"]["adder"]
+    c = cal.apply(art, state_pairs.drop("observed"))
+    f = cal.state_features(state_pairs)
+    resid = (state_pairs["observed"] - c["calibrated"]).to_numpy()
+    curt, spare = f["curt_gw"].to_numpy(), f["spare_frac"].to_numpy()
+    surplus = curt > p["surplus_threshold_gw"]
+    for name, sel, x in (("surplus", surplus, curt), ("margin", ~surplus, spare)):
+        if not p[name]["adders"]:
+            continue
+        idx = np.searchsorted(p[name]["edges"], x[sel], side="right")
+        for b in set(idx.tolist()):
+            assert abs(resid[sel][idx == b].mean()) < 1e-6
+
+
+def test_lt_cal_1_artefacts_still_apply(pairs):
+    art = cal.fit("daily_shape_mapping", full_days(pairs), DCFG, "DE_LU", [2023])
+    art["code_version"] = "lt-calibrate-1"                     # as stored by lt-cal-1
+    assert cal.apply(art, full_days(pairs).select("interval_start_utc", "model")).height == full_days(pairs).height
+    art["code_version"] = "lt-calibrate-0"
+    with pytest.raises(ValueError, match="code_version"):
+        cal.apply(art, full_days(pairs).select("interval_start_utc", "model"))

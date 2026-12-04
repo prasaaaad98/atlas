@@ -1,0 +1,56 @@
+# LT price-shape calibration lt-cal-1 (E3), frozen: the configuration that produced the 2023 in-sample
+# and 2024 selection scores in ADR-E10. Kept unchanged for reproducibility; lt-cal-2 is calibration.yaml.
+# Read by atlas_pipelines.lt.calibrate and scripts/lt_calibrate.py.
+# Decisions: ADR-E04 (fit 2023 / select 2024 / test 2025 once), ADR-E09 (DE_LU, pass rule),
+# ADR-E10 (this framework). Settings are fixed here BEFORE any selection-year score is seen;
+# changing them after a 2024 score is a new calibration version, recorded as such.
+# Invariant: a calibration is learned only from fit years; it is never scored as out of sample on
+# a year it was fitted on, and never tuned to a revenue target.
+version: 1
+calibration_version: lt-cal-1
+
+split:
+  fit_years: [2023]
+  select_years: [2024]
+  test_years: [2025]          # looked at once, after the selected method is frozen
+
+# Pre-registered evaluation windows (local dates, inclusive); a year not listed is scored in full.
+# Owner decision 2026-12-04 (ADR-E10 option a), before 2025 is looked at: DE_LU day-ahead is
+# 15-minute from 2025-10-01 and the index computes those days on 15-minute prices, which an hourly
+# model cannot carry. 2025 is judged on its hourly days; the naive forecast ("last year's revenue")
+# uses the same calendar period of 2024. Q4 2025 is reported separately as a diagnostic.
+score_windows:
+  2025: {first_local_date: 2025-01-01, last_local_date: 2025-09-30}
+
+# Seasons by calendar month of the UTC hour (the model and the observed side share UTC hours).
+seasons:
+  winter: [12, 1, 2]
+  spring: [3, 4, 5]
+  summer: [6, 7, 8]
+  autumn: [9, 10, 11]
+
+min_fit_hours_per_season: 1500   # about 70% of a season; fewer = fit refused (no thin fits)
+
+candidates:
+  # Baseline: model prices unchanged. Every other candidate must beat it on the selection year.
+  identity: {}
+  # Classic bias correction: per season, shift to the observed mean and scale deviations by the
+  # ratio of standard deviations. Keeps the model's hourly order; restores level and spread.
+  variance_scaling: {}
+  # Empirical quantile mapping per season: a model price at quantile q of the season's fitted model
+  # distribution becomes the observed price at q. Restores the whole distribution (spreads, spikes,
+  # negative-price frequency in the fit year); keeps the model's order. Beyond the fitted range the
+  # end offset is held constant (no extrapolated slope).
+  quantile_mapping:
+    knots: 201
+  # Added 2026-12-04 after the in-sample 2023 diagnostics (before any 2024 score): quantile mapping
+  # restores the annual distribution but only half the daily spread (TB2 ratio 0.50), because most
+  # model variance is between days. This maps the two parts separately, per season: the UTC-day mean
+  # (daily level) and each hour's deviation from it (within-day shape, what a battery trades).
+  # Only complete UTC days (24 h) are fitted; apply() needs complete UTC days (never filled).
+  daily_shape_mapping:
+    knots: 201
+  # Recorded, not yet available: need model fields the exporter does not write yet (spare capacity,
+  # residual load, storage state, renewable surplus). Added as candidates when exported.
+  # scarcity_adder: {}
+  # regression_system_state: {}

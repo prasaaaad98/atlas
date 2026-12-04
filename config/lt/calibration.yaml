@@ -5,8 +5,12 @@
 # changing them after a 2024 score is a new calibration version, recorded as such.
 # Invariant: a calibration is learned only from fit years; it is never scored as out of sample on
 # a year it was fitted on, and never tuned to a revenue target.
+# lt-cal-2 (2026-12-04) adds the system-state candidates of PHASE_E_PLAN.md section 4. It was designed
+# AFTER the lt-cal-1 scores on 2024 were seen (ADR-E10), so 2024 is not a pristine selection year for
+# it; its settings are fixed here before any lt-cal-2 score on 2024. 2025 stays untouched.
+# lt-cal-1 is frozen in calibration-lt-cal-1.yaml.
 version: 1
-calibration_version: lt-cal-1
+calibration_version: lt-cal-2
 
 split:
   fit_years: [2023]
@@ -49,7 +53,30 @@ candidates:
   # Only complete UTC days (24 h) are fitted; apply() needs complete UTC days (never filled).
   daily_shape_mapping:
     knots: 201
-  # Recorded, not yet available: need model fields the exporter does not write yet (spare capacity,
-  # residual load, storage state, renewable surplus). Added as candidates when exported.
-  # scarcity_adder: {}
-  # regression_system_state: {}
+  # --- lt-cal-2: system-state candidates (model state at the zone bus, lt-export-2) ---
+  # Features: residual load (GW), spare conventional capacity / load, curtailment (GW), storage fill.
+  # Hourly least squares per season on: model price, residual load and its square, spare margin,
+  # curtailment, storage fill. Can move WHICH hours are high or low, not only how high.
+  regression_system_state: {}
+  # Daily level as in daily_shape_mapping; within-day shape from least squares (no intercept) on the
+  # within-day deviations of model price, residual load, spare margin and curtailment.
+  daily_shape_state:
+    knots: 201
+  # daily_shape_mapping plus the mean fit-year residual per state bin: hours with curtailment above
+  # the threshold by curtailment bins (the negative-price end), other hours by spare-margin bins (the
+  # scarcity end). Thin groups get one bin; groups under min_bin_hours get no adder (recorded).
+  scarcity_adder:
+    knots: 201
+    surplus_threshold_gw: 0.1
+    surplus_bins: 5
+    margin_bins: 10
+    min_bin_hours: 50
+  # Added 2026-12-04 after the in-sample 2023 lt-cal-2 diagnostics (before any lt-cal-2 score on 2024):
+  # daily_shape_state fixes timing (capture 82-86%), the adder the scarcity/surplus level; this combines
+  # them (state-driven shape, then the adder fitted on its residuals). The candidate list is now frozen.
+  daily_shape_state_adder:
+    knots: 201
+    surplus_threshold_gw: 0.1
+    surplus_bins: 5
+    margin_bins: 10
+    min_bin_hours: 50

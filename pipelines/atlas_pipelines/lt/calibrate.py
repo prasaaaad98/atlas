@@ -27,8 +27,18 @@ import polars as pl
 
 from atlas_pipelines.core.task import CheckResult
 
-CODE_VERSION = "lt-calibrate-1"
-METHODS = ("identity", "variance_scaling", "quantile_mapping", "daily_shape_mapping")
+CODE_VERSION = "lt-calibrate-2"
+# lt-calibrate-2 adds the system-state methods; the four lt-calibrate-1 methods are unchanged, so
+# lt-cal-1 artefacts stay applicable (reproducible) under this code.
+COMPATIBLE_CODE_VERSIONS = ("lt-calibrate-1", CODE_VERSION)
+METHODS = ("identity", "variance_scaling", "quantile_mapping", "daily_shape_mapping",
+           "regression_system_state", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder")
+# Methods that need the model's system state at the zone bus (silver.lt_model_state, lt-export-2).
+STATE_METHODS = ("regression_system_state", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder")
+DAILY_METHODS = ("daily_shape_mapping", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder")
+STATE_SHAPE_METHODS = ("daily_shape_state", "daily_shape_state_adder")   # need within-day state deviations
+STATE_INPUTS = ("load_mw", "residual_load_mw", "spare_capacity_mw", "vre_curtailment_mw", "storage_soc_frac")
+FEATURES = ("rl_gw", "spare_frac", "curt_gw", "soc_frac")
 
 
 def season_of(months: dict[str, list[int]]) -> dict[int, str]:
@@ -49,13 +59,103 @@ def _with_season(df: pl.DataFrame, months: dict[int, str]) -> pl.DataFrame:
                            .replace_strict(months, return_dtype=pl.String).alias("season"))
 
 
-def pairs_hash(pairs: pl.DataFrame) -> str:
-    """SHA-256 over (UTC hour, model, observed) rows in time order: what the fit saw."""
+def pairs_hash(pairs: pl.DataFrame, extra: tuple[str, ...] = ()) -> str:
+    """SHA-256 over (UTC hour, model, observed[, extra columns]) rows in time order: what the fit saw.
+    Without extra columns the hash is the lt-calibrate-1 hash (unchanged)."""
     p = pairs.sort("interval_start_utc")
     h = hashlib.sha256()
-    for t, m, o in zip(p["interval_start_utc"].to_list(), p["model"].to_list(), p["observed"].to_list()):
-        h.update(f"{t.isoformat()},{m!r},{o!r}\n".encode())
+    cols = [p[c].to_list() for c in extra]
+    for i, (t, m, o) in enumerate(zip(p["interval_start_utc"].to_list(), p["model"].to_list(), p["observed"].to_list())):
+        tail = "".join(f",{c[i]!r}" for c in cols)
+        h.update(f"{t.isoformat()},{m!r},{o!r}{tail}\n".encode())
     return h.hexdigest()
+
+
+def state_features(df: pl.DataFrame) -> pl.DataFrame:
+    """Add the calibration features from the zone bus's model state (silver.lt_model_state):
+    rl_gw residual load (GW), spare_frac spare conventional capacity / load (scarcity margin),
+    curt_gw renewable curtailment (GW, the model's surplus), soc_frac storage fill (0..1).
+    Refuses missing, non-finite or impossible inputs (never filled)."""
+    missing = [c for c in STATE_INPUTS if c not in df.columns]
+    if missing:
+        raise ValueError(f"system-state methods need columns {missing} (lt-export-2 model state)")
+    bad = df.filter(pl.any_horizontal(*[pl.col(c).is_null() | ~pl.col(c).is_finite() for c in STATE_INPUTS])
+                    | (pl.col("load_mw") <= 0))
+    if bad.height:
+        raise ValueError(f"{bad.height} hours have a missing, non-finite or non-positive-load state (never filled)")
+    return df.with_columns((pl.col("residual_load_mw") / 1000).alias("rl_gw"),
+                           (pl.col("spare_capacity_mw") / pl.col("load_mw")).alias("spare_frac"),
+                           (pl.col("vre_curtailment_mw") / 1000).alias("curt_gw"),
+                           pl.col("storage_soc_frac").alias("soc_frac"))
+
+
+def _ols(x: np.ndarray, y: np.ndarray, what: str) -> list[float]:
+    """Least squares; a rank-deficient design (e.g. a feature constant in a season) is refused."""
+    beta, _, rank, _ = np.linalg.lstsq(x, y, rcond=None)
+    if rank < x.shape[1]:
+        raise ValueError(f"{what}: design matrix rank {rank} < {x.shape[1]} (a feature is constant or collinear)")
+    return [float(b) for b in beta]
+
+
+def _regression_design(df: pl.DataFrame) -> np.ndarray:
+    """Hourly regression terms: intercept, model price, residual load (and its square: price rises
+    faster as residual load approaches capacity), spare margin, curtailment, storage fill."""
+    rl = df["rl_gw"].to_numpy()
+    return np.column_stack([np.ones(df.height), df["model"].to_numpy(), rl, rl * rl, df["spare_frac"].to_numpy(),
+                            df["curt_gw"].to_numpy(), df["soc_frac"].to_numpy()])
+
+
+# Within-day terms of daily_shape_state: deviations from the UTC-day mean (no intercept: they sum
+# to zero over a day). Storage fill is left out: within a day it follows the model's own dispatch.
+DEV_FEATURES = ("model", "rl_gw", "spare_frac", "curt_gw")
+
+
+def _dev_design(df: pl.DataFrame) -> np.ndarray:
+    return np.column_stack([df[f"{c}_dev"].to_numpy() for c in DEV_FEATURES])
+
+
+def _bin_edges(x: np.ndarray, bins: int) -> list[float]:
+    return [float(v) for v in np.unique(np.quantile(x, np.linspace(0, 1, bins + 1)[1:-1]))]
+
+
+def _adder_fit(s: pl.DataFrame, resid: np.ndarray, settings: dict) -> dict:
+    """Mean residual per state bin: surplus hours (curtailment > threshold) by curtailment bins,
+    other hours by spare-margin bins. A group too thin for its bins gets one bin; a group thinner
+    than min_bin_hours gets no adder (0, recorded with its hour count)."""
+    curt, spare = s["curt_gw"].to_numpy(), s["spare_frac"].to_numpy()
+    surplus = curt > float(settings["surplus_threshold_gw"])
+    out: dict = {"surplus_threshold_gw": float(settings["surplus_threshold_gw"])}
+    n_min = int(settings["min_bin_hours"])
+    for name, sel, x, bins in (("surplus", surplus, curt, int(settings["surplus_bins"])),
+                               ("margin", ~surplus, spare, int(settings["margin_bins"]))):
+        if sel.sum() < n_min:
+            out[name] = {"edges": [], "adders": [], "hours": int(sel.sum()), "note": "too few hours; no adder"}
+            continue
+        if sel.sum() < n_min * bins:
+            bins = 1
+        edges = _bin_edges(x[sel], bins)
+        idx = np.searchsorted(edges, x[sel], side="right")
+        adders = [float(resid[sel][idx == b].mean()) if (idx == b).any() else 0.0 for b in range(len(edges) + 1)]
+        out[name] = {"edges": edges, "adders": adders, "hours": int(sel.sum())}
+    return out
+
+
+def _adder_apply(curt: np.ndarray, spare: np.ndarray, p: dict) -> np.ndarray:
+    out = np.zeros(curt.size)
+    surplus = curt > p["surplus_threshold_gw"]
+    for name, sel, x in (("surplus", surplus, curt), ("margin", ~surplus, spare)):
+        g = p[name]
+        if g["adders"] and sel.any():
+            out[sel] = np.asarray(g["adders"])[np.searchsorted(g["edges"], x[sel], side="right")]
+    return out
+
+
+def _dsm_params(s: pl.DataFrame, k: int) -> dict:
+    """daily_shape_mapping parameters from complete-day rows with model/observed day and dev columns."""
+    days = s.unique(pl.col("interval_start_utc").dt.date(), keep="first")
+    return {"level": _qm_curve(days["model_day"].to_numpy(), days["observed_day"].to_numpy(), k),
+            "shape": _qm_curve(s["model_dev"].to_numpy(), s["observed_dev"].to_numpy(), k),
+            "days": days.height}
 
 
 def _tie_mean_curve(mq: np.ndarray, oq: np.ndarray) -> tuple[list[float], list[float]]:
@@ -109,9 +209,13 @@ def fit(method: str, pairs: pl.DataFrame, cfg: dict, zone: str, fit_years: list[
         raise ValueError("training pairs have duplicate hours")
     months = season_of(cfg["seasons"])
     df = _with_season(pairs, months)
-    if method == "daily_shape_mapping":
+    settings = cfg["candidates"].get(method) or {}
+    if method in STATE_METHODS:
+        df = state_features(df)
+    if method in DAILY_METHODS:
         # Only complete UTC days: a partial day's mean (e.g. masked hours) is not that day's level.
-        df = _daily_parts(df, ["model", "observed"]).filter(pl.col("day_hours") == 24)
+        cols = ["model", "observed"] + (list(DEV_FEATURES[1:]) if method in STATE_SHAPE_METHODS else [])
+        df = _daily_parts(df, cols).filter(pl.col("day_hours") == 24)
     params: dict[str, dict] = {}
     for name in cfg["seasons"]:
         s = df.filter(pl.col("season") == name)
@@ -127,39 +231,59 @@ def fit(method: str, pairs: pl.DataFrame, cfg: dict, zone: str, fit_years: list[
             params[name] = {"mean_model": float(m.mean()), "mean_observed": float(o.mean()),
                             "scale": float(o.std()) / sd_m}
         elif method == "quantile_mapping":
-            params[name] = _qm_curve(m, o, int(cfg["candidates"][method]["knots"]))
-        else:
-            k = int(cfg["candidates"][method]["knots"])
+            params[name] = _qm_curve(m, o, int(settings["knots"]))
+        elif method == "daily_shape_mapping":
+            params[name] = _dsm_params(s, int(settings["knots"]))
+        elif method == "regression_system_state":
+            params[name] = {"terms": ["intercept", "model", "rl_gw", "rl_gw^2", "spare_frac", "curt_gw", "soc_frac"],
+                            "coef": _ols(_regression_design(s), o, f"season {name}")}
+        elif method in STATE_SHAPE_METHODS:
             days = s.unique(pl.col("interval_start_utc").dt.date(), keep="first")
-            params[name] = {"level": _qm_curve(days["model_day"].to_numpy(), days["observed_day"].to_numpy(), k),
-                            "shape": _qm_curve(s["model_dev"].to_numpy(), s["observed_dev"].to_numpy(), k),
+            params[name] = {"level": _qm_curve(days["model_day"].to_numpy(), days["observed_day"].to_numpy(),
+                                               int(settings["knots"])),
+                            "dev_terms": list(DEV_FEATURES),
+                            "dev_coef": _ols(_dev_design(s), s["observed_dev"].to_numpy(), f"season {name}"),
                             "days": days.height}
+            if method == "daily_shape_state_adder":   # plus the scarcity/surplus adder on its residuals
+                fitted = (_qm_apply(s["model_day"].to_numpy(), params[name]["level"])
+                          + _dev_design(s) @ np.asarray(params[name]["dev_coef"]))
+                params[name]["adder"] = _adder_fit(s, o - fitted, settings)
+        else:  # scarcity_adder: daily_shape_mapping plus a mean in-sample residual per state bin
+            base = _dsm_params(s, int(settings["knots"]))
+            fitted = _qm_apply(s["model_day"].to_numpy(), base["level"]) + _qm_apply(s["model_dev"].to_numpy(), base["shape"])
+            params[name] = {**base, "adder": _adder_fit(s, o - fitted, settings)}
         params[name]["hours"] = s.height
+    extra = tuple(c for c in STATE_INPUTS if method in STATE_METHODS)
     return {"calibration_version": cfg["calibration_version"], "code_version": CODE_VERSION, "method": method,
             "zone": zone, "fit_years": sorted(fit_years), "seasons": cfg["seasons"],
-            "settings": cfg["candidates"].get(method) or {}, "training_hours": pairs.height,
-            "training_pairs_sha256": pairs_hash(pairs), "params": params}
+            "settings": settings, "training_hours": pairs.height,
+            "training_hash_columns": ["interval_start_utc", "model", "observed", *extra],
+            "training_pairs_sha256": pairs_hash(pairs, extra), "params": params}
 
 
 def apply(artefact: dict, model: pl.DataFrame) -> pl.DataFrame:
-    """model: (interval_start_utc, model) -> same rows plus `calibrated`. Never fills."""
-    if artefact.get("code_version") != CODE_VERSION:
-        raise ValueError(f"artefact code_version {artefact.get('code_version')!r} != {CODE_VERSION!r}")
+    """model: (interval_start_utc, model[, state columns for system-state methods]) -> same rows
+    plus `calibrated`. Never fills."""
+    method = artefact["method"]
+    if artefact.get("code_version") not in COMPATIBLE_CODE_VERSIONS:
+        raise ValueError(f"artefact code_version {artefact.get('code_version')!r} not in {COMPATIBLE_CODE_VERSIONS}")
     if model["model"].is_null().any() or not bool(model["model"].is_finite().all()):
         raise ValueError("model prices contain a missing or non-finite value (never filled)")
     months = season_of(artefact["seasons"])
     df = _with_season(model, months)
+    if method in STATE_METHODS:
+        df = state_features(df)
     out = np.empty(df.height)
     seasons = df["season"].to_numpy()
     x = df["model"].to_numpy()
     unfitted = set(seasons.tolist()) - set(artefact["params"])
     if unfitted:
         raise ValueError(f"no fitted parameters for seasons {sorted(unfitted)}")
-    if artefact["method"] == "daily_shape_mapping":
-        parts = _daily_parts(df, ["model"])
+    if method in DAILY_METHODS:
+        parts = _daily_parts(df, ["model"] + (list(DEV_FEATURES[1:]) if method in STATE_SHAPE_METHODS else []))
         short = parts.filter(pl.col("day_hours") != 24)
         if short.height:
-            raise ValueError(f"daily_shape_mapping needs complete UTC days; {short['interval_start_utc'].dt.date().n_unique()} "
+            raise ValueError(f"{method} needs complete UTC days; {short['interval_start_utc'].dt.date().n_unique()} "
                              "day(s) incomplete (never filled)")
         level, dev = parts["model_day"].to_numpy(), parts["model_dev"].to_numpy()
     for name, p in artefact["params"].items():
@@ -167,15 +291,26 @@ def apply(artefact: dict, model: pl.DataFrame) -> pl.DataFrame:
         if not sel.any():
             continue
         xs = x[sel]
-        if artefact["method"] == "identity":
+        if method == "identity":
             out[sel] = xs
-        elif artefact["method"] == "variance_scaling":
+        elif method == "variance_scaling":
             out[sel] = p["mean_observed"] + p["scale"] * (xs - p["mean_model"])
-        elif artefact["method"] == "quantile_mapping":
+        elif method == "quantile_mapping":
             out[sel] = _qm_apply(xs, p)
-        else:
+        elif method == "daily_shape_mapping":
             out[sel] = _qm_apply(level[sel], p["level"]) + _qm_apply(dev[sel], p["shape"])
-    return df.drop("season").with_columns(pl.Series("calibrated", out))
+        elif method == "regression_system_state":
+            out[sel] = _regression_design(df.filter(pl.Series(sel))) @ np.asarray(p["coef"])
+        elif method in STATE_SHAPE_METHODS:
+            sub = parts.filter(pl.Series(sel))
+            out[sel] = _qm_apply(level[sel], p["level"]) + _dev_design(sub) @ np.asarray(p["dev_coef"])
+            if method == "daily_shape_state_adder":
+                out[sel] += _adder_apply(sub["curt_gw"].to_numpy(), sub["spare_frac"].to_numpy(), p["adder"])
+        else:
+            sub = df.filter(pl.Series(sel))
+            out[sel] = (_qm_apply(level[sel], p["level"]) + _qm_apply(dev[sel], p["shape"])
+                        + _adder_apply(sub["curt_gw"].to_numpy(), sub["spare_frac"].to_numpy(), p["adder"]))
+    return model.with_columns(pl.Series("calibrated", out))   # caller's rows and columns, in order
 
 
 def score_label(artefact: dict, year: int, in_sample: bool) -> str:

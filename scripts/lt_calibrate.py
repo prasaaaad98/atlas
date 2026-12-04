@@ -84,6 +84,19 @@ def joined_for(run: dict, slug: str, zone: str, masked: bool = True) -> pl.DataF
     return joined
 
 
+def with_state(joined: pl.DataFrame, run: dict, slug: str, zone: str) -> pl.DataFrame:
+    """Join the zone bus's model system state (silver.lt_model_state, lt-export-2) onto the compared
+    hours. Every compared hour must have a state row (never filled)."""
+    first = datetime.fromisoformat(run["first_utc"].replace("Z", "+00:00"))
+    state = pl.read_parquet(one_file("silver", f"lt_model_state__{slug}", first.date().isoformat()))
+    state = state.filter(pl.col("bus") == run["zones"][zone]["bus"]).select("interval_start_utc", *cal.STATE_INPUTS)
+    out = joined.join(state, on="interval_start_utc", how="left")
+    missing = out.filter(pl.col("load_mw").is_null()).height
+    if missing:
+        raise ValueError(f"{missing} compared hours have no model state row (re-run the lt-export-2 export)")
+    return out
+
+
 def mask_of(run: dict) -> set:
     if not run.get("masked_hours"):
         return set()
@@ -104,11 +117,16 @@ def cmd_fit(args, cfg, runs) -> int:
     run = runs[args.run]
     joined = joined_for(run, args.run.replace("-", "_"), args.zone)
     fit_years = cfg["split"]["fit_years"]
-    pairs = joined.filter(pl.col("interval_start_utc").dt.year().is_in(fit_years)).select("interval_start_utc", "model", "observed")
+    needs_state = any(m in cal.STATE_METHODS for m in cfg["candidates"])
+    if needs_state:
+        joined = with_state(joined, run, args.run.replace("-", "_"), args.zone)
+    cols = ["interval_start_utc", "model", "observed"] + (list(cal.STATE_INPUTS) if needs_state else [])
+    pairs = joined.filter(pl.col("interval_start_utc").dt.year().is_in(fit_years)).select(cols)
     out = OUT / cfg["calibration_version"] / args.run / args.zone
     out.mkdir(parents=True, exist_ok=True)
     for method in cfg["candidates"]:
-        art = cal.fit(method, pairs, cfg, args.zone, fit_years)
+        cols_m = ["interval_start_utc", "model", "observed"] + (list(cal.STATE_INPUTS) if method in cal.STATE_METHODS else [])
+        art = cal.fit(method, pairs.select(cols_m), cfg, args.zone, fit_years)
         art["run"] = args.run
         (out / f"{method}.json").write_text(cal.dumps(art), encoding="utf-8")
         print(f"fit {method}: {art['training_hours']} hours, pairs sha256 {art['training_pairs_sha256'][:12]}")
@@ -120,6 +138,9 @@ def cmd_score(args, cfg, runs) -> int:
     run = runs[args.run]
     full = joined_for(run, args.run.replace("-", "_"), args.zone, masked=False)
     full = full.filter(pl.col("interval_start_utc").dt.year() == args.year)
+    methods = args.methods or list(cfg["candidates"])
+    if any(m in cal.STATE_METHODS for m in methods):
+        full = with_state(full, run, args.run.replace("-", "_"), args.zone)
     joined, _ = compare.apply_mask(full, mask_of(run))     # metrics never see estimated-input hours
     art_dir = OUT / cfg["calibration_version"] / (args.fit_run or args.run) / args.zone
     index = index_for(args.zone, args.year)
@@ -142,10 +163,11 @@ def cmd_score(args, cfg, runs) -> int:
     result = {"run": args.run, "fit_run": args.fit_run or args.run, "zone": args.zone, "year": args.year,
               "calibration_version": cfg["calibration_version"], "methods": {},
               "score_window": [d.isoformat() for d in window] if window else None}
-    for method in args.methods or list(cfg["candidates"]):
+    for method in methods:
         art = json.loads((art_dir / f"{method}.json").read_text(encoding="utf-8"))
         label = cal.score_label(art, args.year, args.in_sample)
-        c_full = cal.apply(art, full.select("interval_start_utc", "model"))
+        c_full = cal.apply(art, full.select("interval_start_utc", "model",
+                                            *(cal.STATE_INPUTS if method in cal.STATE_METHODS else ())))
         c = c_full.filter(pl.col("interval_start_utc").is_in(joined["interval_start_utc"].implode()))
         if c["interval_start_utc"].to_list() != joined["interval_start_utc"].to_list():
             raise ValueError(f"{method}: calibrated hours do not align with the compared hours")
@@ -198,14 +220,16 @@ def main() -> int:
     for sp in (f, s):
         sp.add_argument("--run", required=True)
         sp.add_argument("--zone", default="DE_LU")
+        sp.add_argument("--config", default="config/lt/calibration.yaml",
+                        help="calibration config (lt-cal-1 is frozen in config/lt/calibration-lt-cal-1.yaml)")
     s.add_argument("--year", type=int, required=True)
     s.add_argument("--in-sample", action="store_true", help="required when --year is a fit year")
     s.add_argument("--fit-run", help="run whose artefacts to apply (default: --run)")
     s.add_argument("--methods", nargs="*")
     args = p.parse_args()
-    cfg = yaml.safe_load((REPO / "config/lt/calibration.yaml").read_text(encoding="utf-8"))
+    cfg = yaml.safe_load((REPO / args.config).read_text(encoding="utf-8"))
     if cfg.get("version") != 1:
-        raise SystemExit("config/lt/calibration.yaml: version 1 required")
+        raise SystemExit(f"{args.config}: version 1 required")
     runs = load_runs()
     if args.run not in runs:
         print(f"unknown run {args.run!r}", file=sys.stderr)
