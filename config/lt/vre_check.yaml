@@ -1,0 +1,36 @@
+# E3 renewable input check: model vs observed variable-renewable output per zone and technology.
+# Read by scripts/lt_vre_observed_fetch.py (owner-run fetch of neighbour zones) and
+# scripts/lt_vre_check.py (offline comparison). Decision context: ADR-E11 (renewable input check).
+# Invariant: correction factors are learned from fit_years output only (no prices); check_years
+# only verify them. Observed values are ENTSO-E 16.1.B&C actual generation (A75/A16) as published,
+# i.e. after real curtailment and redispatch.
+version: 1
+fit_years: [2023]
+check_years: [2024]
+
+# Technology -> ENTSO-E psrType and the model carriers that belong to it.
+techs:
+  solar: {psr: B16, carriers: [solar, solar-hsat, solar rooftop]}
+  onwind: {psr: B19, carriers: [onwind]}
+  offwind: {psr: B18, carriers: [offwind-ac, offwind-dc, offwind-float]}
+
+# Observed zone -> model buses it is compared with, and where its observed series comes from.
+# lake = silver.generation__entsoe_<zone> (Atlas ingest); fetch = this tool's owner-run fetch,
+# with the EIC taken from config/markets/entsoe.yaml neighbour_zones (never typed here).
+zones:
+  DE_LU: {buses: [DE00AC, LUG1AC], observed: lake}
+  ES: {buses: [ES00AC], observed: lake}
+  SE3: {buses: [SE03AC], observed: lake}
+  FR: {buses: [FR00AC], observed: fetch}
+  NL: {buses: [NL00AC], observed: fetch}
+  BE: {buses: [BE00AC], observed: fetch}
+  PL: {buses: [PL00AC], observed: fetch}
+  CZ: {buses: [CZ00AC], observed: fetch}
+  AT: {buses: [AT00AC], observed: fetch}
+  CH: {buses: [CH00AC], observed: fetch}
+  DK1: {buses: [DKW1AC], observed: fetch}
+  DK2: {buses: [DKE1AC], observed: fetch}
+
+# Fetch: half-year windows in UTC with one day of margin each side (local days straddle UTC
+# midnight); ENTSO-E serves at most one year per request.
+fetch_windows_per_year: 2

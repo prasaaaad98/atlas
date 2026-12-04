@@ -1,0 +1,127 @@
+"""E3 renewable input check: model vs observed variable-renewable output (pure functions, offline).
+
+Why it exists: the 2023/2024 hindcasts get wind energy wrong by zone and technology (2023 scratch
+check: DE onshore +17% with 100% peak capacity factor, DE offshore +58%, ES onshore -28%, SE3 -36%),
+so the price calibration was partly correcting a wrong input. This module measures the error per
+zone and technology and derives correction factors from fit-year energy only (no prices).
+Who calls it: scripts/lt_vre_observed_fetch.py (request list, receipts), scripts/lt_vre_check.py
+(comparison, factors) and unit tests. No network, lake or PyPSA imports.
+
+Invariants:
+- Observed hours are used only when every sub-interval of the hour is present (never filled); a
+  partial hour is counted and reported, not averaged from what is there.
+- A factor is learned only from fit years and only from energy (observed / model available); the
+  check years only report how well it holds.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+
+import numpy as np
+
+CODE_VERSION = "lt-vre-check-1"
+FMT = "%Y%m%d%H%M"
+
+
+def fetch_windows(year: int, per_year: int) -> list[tuple[datetime, datetime]]:
+    """UTC windows covering `year` with one day of margin each side, split into `per_year` parts of
+    whole days (ENTSO-E serves at most one year per request; local days straddle UTC midnight)."""
+    if per_year < 1:
+        raise ValueError("fetch_windows_per_year must be >= 1")
+    start = datetime(year, 1, 1, tzinfo=timezone.utc) - timedelta(days=1)
+    end = datetime(year + 1, 1, 1, tzinfo=timezone.utc) + timedelta(days=1)
+    days = (end - start).days
+    cuts = [start + timedelta(days=round(i * days / per_year)) for i in range(per_year + 1)]
+    return list(zip(cuts[:-1], cuts[1:]))
+
+
+def request_params(eic: str, psr: str, start: datetime, end: datetime) -> dict:
+    """ENTSO-E 16.1.B&C Actual Generation per Production Type (A75/A16) for one bidding zone and one
+    production type (one type per request keeps a half-year document far below the 50 MB response
+    cap; an all-types DE day is ~200 KB). The token is added by the fetcher."""
+    return {"documentType": "A75", "processType": "A16", "in_Domain": eic, "psrType": psr,
+            "periodStart": start.strftime(FMT), "periodEnd": end.strftime(FMT)}
+
+
+def hourly_generation(doc, eic: str, psr_types: dict[str, str]) -> tuple[dict, dict]:
+    """Parsed A75 document -> ({tech: {naive UTC hour: MW}}, {tech: partial-hour count}).
+
+    Only generation series of the zone itself (inBiddingZone = eic, no outBiddingZone; the guide
+    marks consumption such as pumping with outBiddingZone). Several series of one type in one
+    interval are summed (ENTSO-E may split a type over series); an hour's value is the mean of its
+    sub-intervals and is kept only when all of them are present."""
+    from atlas_pipelines.sources.entsoe import day_ahead as da
+
+    tech_of = {psr: tech for tech, psr in psr_types.items()}
+    sums: dict[str, dict] = defaultdict(lambda: defaultdict(float))   # tech -> interval start -> MW
+    res: dict[str, set] = defaultdict(set)
+    for s in doc.series:
+        tech = tech_of.get(s.psr_type)
+        if tech is None or s.in_eic != eic or s.zone_eic is not None:
+            continue
+        for p in s.periods:
+            res[tech].add(p.minutes)
+            # da.expand applies the curve type (A03 lists only changes; the value holds until the
+            # next listed position), so an omitted position is a repeat, not a missing value.
+            for _, a, _b, value in da.expand(p, s.curve_type):
+                sums[tech][a] += value
+    out, partial = {}, {}
+    for tech, series in sums.items():
+        if len(res[tech]) != 1:
+            raise ValueError(f"{tech}: mixed resolutions {sorted(res[tech])} in one document")
+        minutes = res[tech].pop()
+        per_hour = 60 // minutes
+        hours: dict = defaultdict(list)
+        for t, v in series.items():
+            hours[t.replace(minute=0, second=0, microsecond=0, tzinfo=None)].append(v)
+        out[tech] = {h: sum(v) / per_hour for h, v in hours.items() if len(v) == per_hour}
+        partial[tech] = sum(1 for v in hours.values() if len(v) != per_hour)
+    return out, partial
+
+
+def compare(observed: np.ndarray, available: np.ndarray, capacity_mw: float) -> dict:
+    """Error statistics of model available output vs observed output over the same hours."""
+    if observed.shape != available.shape or observed.size == 0:
+        raise ValueError("observed and model series must be non-empty and aligned")
+    if not (np.isfinite(observed).all() and np.isfinite(available).all()):
+        raise ValueError("non-finite values (never filled)")
+    om, am = float(observed.mean()), float(available.mean())
+    corr = float(np.corrcoef(observed, available)[0, 1]) if observed.std() > 0 and available.std() > 0 else None
+    return {"hours": int(observed.size), "observed_mean_mw": om, "model_mean_mw": am,
+            "energy_ratio": am / om if om > 0 else None,
+            "observed_p99_mw": float(np.quantile(observed, 0.99)), "model_p99_mw": float(np.quantile(available, 0.99)),
+            "model_capacity_mw": capacity_mw,
+            "observed_peak_cf": float(observed.max()) / capacity_mw if capacity_mw > 0 else None,
+            "model_peak_cf": float(available.max()) / capacity_mw if capacity_mw > 0 else None,
+            "correlation": corr}
+
+
+def energy_factor(observed: np.ndarray, available: np.ndarray) -> float:
+    """Correction factor from fit-year energy: observed / model available. Refused when either side
+    has no energy (a factor would be meaningless, not 1)."""
+    om, am = float(observed.sum()), float(available.sum())
+    if om <= 0 or am <= 0:
+        raise ValueError("no energy on one side; no factor")
+    return om / am
+
+
+def fetch_requests(cfg: dict, neighbour_zones: dict) -> list[dict]:
+    """Every (zone, year, window, technology) request for zones marked `observed: fetch`, years =
+    fit_years + check_years. EICs come only from the market registry's neighbour_zones; a fetch zone
+    without one is refused (never typed into this tool's config)."""
+    years = sorted(set(cfg["fit_years"]) | set(cfg["check_years"]))
+    out = []
+    for zone, z in cfg["zones"].items():
+        if z["observed"] != "fetch":
+            continue
+        eic = (neighbour_zones.get(zone) or {}).get("eic")
+        if not eic:
+            raise ValueError(f"{zone}: no EIC in config/markets/entsoe.yaml neighbour_zones")
+        for year in years:
+            for i, (a, b) in enumerate(fetch_windows(year, cfg["fetch_windows_per_year"])):
+                for tech, t in cfg["techs"].items():
+                    out.append({"zone": zone, "eic": eic, "year": year, "window": i, "tech": tech,
+                                "psr": t["psr"], "start": a, "end": b,
+                                "stem": f"{zone}_{year}_w{i}_{t['psr']}_A75_A16"})
+    return out
