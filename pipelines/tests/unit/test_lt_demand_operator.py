@@ -96,3 +96,25 @@ def test_resolve_takes_first_passing_candidate_and_refuses_mismatch():
     rows, still, checks = op.resolve(unresolved, docs, {("DK", gap.date()): {**shifted, gap: None}}, CFG)
     assert checks[0]["result"] == "overlap check failed"
     assert rows == [] or rows[0]["source_file"] == "b.json"
+
+
+class _R:
+    def __init__(self, error_class, retry_after_s=None):
+        self.error_class, self.retry_after_s = error_class, retry_after_s
+        self.outcome = "succeeded" if error_class is None else "failed_definite"
+
+
+def test_rate_limited_requests_wait_and_retry_then_give_up():
+    """Energinet answered 429 "try again in 295 seconds" (real 2025 run, 2026-12-04): the fetcher
+    must wait the server's time and retry, not burn the rest of the requests."""
+    from atlas_pipelines.lt import demand_operator as op
+
+    answers, waits = [_R("rate_limited", 2.0), _R(None)], []
+    res = op.get_with_backoff(lambda: answers.pop(0), waits.append, max_tries=3, default_wait_s=300)
+    assert res.outcome == "succeeded" and waits == [2.0]
+    waits = []
+    res = op.get_with_backoff(lambda: _R("rate_limited"), waits.append, max_tries=3, default_wait_s=300)
+    assert res.error_class == "rate_limited" and waits == [300, 300]     # no header: default; 3 tries max
+    waits = []
+    res = op.get_with_backoff(lambda: _R("server_error"), waits.append, max_tries=3, default_wait_s=300)
+    assert res.error_class == "server_error" and waits == []             # only 429 is retried here

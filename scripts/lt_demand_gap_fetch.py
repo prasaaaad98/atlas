@@ -35,6 +35,8 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import time
+
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -204,11 +206,15 @@ def operator_fetch(args) -> int:
         return 0
     out = RAW_ROOT / g.dir_name("operator-demand-gaps", year, stamp())
     out.mkdir(parents=True, exist_ok=False)
-    limiter = RateLimiter(rpm=20)  # a handful of one-off requests; far below any published limit
+    limiter = RateLimiter(rpm=6)   # a handful of one-off requests
     failures = 0
     for src, c, d in reqs:
         url, params = op.request(src, d)
-        res = http_get(url, params, limiter=limiter)
+        # Energinet answered 429 "try again in 295 seconds" after two quick requests (2026-12-04):
+        # wait the server's time and retry the same request (at most 3 tries), never skip ahead.
+        res = op.get_with_backoff(lambda: http_get(url, params, limiter=limiter),
+                                  lambda s: (print(f"  rate limited; waiting {s:.0f} s"), time.sleep(s)),
+                                  max_tries=3, default_wait_s=300)
         print(f"{src} {c} {d}: {res.status} {res.outcome} {res.error_class or ''}")
         name = f"{src}_{c}_{d.isoformat()}"
         meta = {"source": src, "country": c, "utc_day": d.isoformat(), "url": res.url_redacted,

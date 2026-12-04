@@ -44,6 +44,18 @@ def request(source: str, day: date) -> tuple[str, dict]:
     raise ValueError(f"unknown operator source {source!r}")
 
 
+def get_with_backoff(get, wait, max_tries: int, default_wait_s: float):
+    """Call get() until it is not rate limited, at most max_tries times, waiting the server's
+    Retry-After (else default_wait_s) between tries. Only 429 is retried: other failures are
+    recorded as they are. get/wait are injected so this stays network-free in tests."""
+    for attempt in range(max_tries):
+        res = get()
+        if res.error_class != "rate_limited" or attempt == max_tries - 1:
+            return res
+        wait(res.retry_after_s if res.retry_after_s is not None else default_wait_s)
+    return res
+
+
 def _utc_naive(text: str) -> datetime:
     t = datetime.fromisoformat(text.replace("Z", "+00:00"))
     if t.tzinfo is None:
