@@ -11,11 +11,13 @@ from datetime import date, datetime
 import pytest
 import yaml
 
+from atlas_pipelines.lt import demand_gaps as g
 from atlas_pipelines.lt import demand_operator as op
 from conftest import REPO
 
-RAW = max((REPO / "local_only/lt/raw").glob("operator-demand-gaps-*"), default=None)
 CFG = yaml.safe_load((REPO / "config/lt/demand_gaps.yaml").read_text())
+# The saved responses are the 2023 ones; never pick another year's directory (a name sort would).
+RAW = g.latest_dir(REPO / "local_only/lt/raw", "operator-demand-gaps", CFG["year"], CFG["year"])
 
 
 def saved(name):
