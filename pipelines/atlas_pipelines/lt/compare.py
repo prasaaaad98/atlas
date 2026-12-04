@@ -39,6 +39,39 @@ def parse_export(rows: list[dict]) -> pl.DataFrame:
     }, schema={"interval_start_utc": pl.Datetime("us", "UTC"), "bus": pl.String, "price": pl.Float64})
 
 
+STATE_COLUMNS = ("load_mw", "vre_available_mw", "vre_dispatch_mw", "conv_available_mw", "conv_dispatch_mw",
+                 "storage_dispatch_mw", "storage_soc_mwh", "storage_energy_mwh", "link_net_import_mw",
+                 "ac_net_import_implied_mw")
+
+
+def parse_state(rows: list[dict]) -> pl.DataFrame:
+    """state.csv rows (lt-export-2) -> one row per (interval_start_utc, bus) with the exported
+    columns and the derived system-state fields E3 calibration uses:
+    residual_load_mw = load - available variable renewables (before curtailment);
+    spare_capacity_mw = conventional available - conventional dispatched (scarcity margin);
+    vre_curtailment_mw = available - dispatched variable renewables (renewable surplus);
+    storage_soc_frac = state of charge / energy capacity (null where the bus has no storage).
+    A blank cell is an error, never a zero."""
+    if not rows:
+        raise ValueError("state.csv has no rows")
+    missing = [c for c in STATE_COLUMNS if c not in rows[0]]
+    if missing:
+        raise ValueError(f"state.csv lacks columns {missing}")
+    data = {"interval_start_utc": [datetime.fromisoformat(r["snapshot_utc"]).replace(tzinfo=timezone.utc) for r in rows],
+            "bus": [r["bus"] for r in rows]}
+    for col in STATE_COLUMNS:
+        data[col] = [float(r[col]) for r in rows]          # ValueError on a blank: nothing is filled
+    df = pl.DataFrame(data, schema={"interval_start_utc": pl.Datetime("us", "UTC"), "bus": pl.String,
+                                    **{c: pl.Float64 for c in STATE_COLUMNS}})
+    return df.with_columns(
+        (pl.col("load_mw") - pl.col("vre_available_mw")).alias("residual_load_mw"),
+        (pl.col("conv_available_mw") - pl.col("conv_dispatch_mw")).alias("spare_capacity_mw"),
+        (pl.col("vre_available_mw") - pl.col("vre_dispatch_mw")).alias("vre_curtailment_mw"),
+        pl.when(pl.col("storage_energy_mwh") > 0).then(pl.col("storage_soc_mwh") / pl.col("storage_energy_mwh"))
+          .otherwise(None).alias("storage_soc_frac"),
+    )
+
+
 def join_zone(model: pl.DataFrame, observed: pl.DataFrame, zone: str, bus: str,
               first_utc: datetime, hours: int) -> tuple[pl.DataFrame, list[CheckResult]]:
     """One zone's hourly model vs observed prices on the expected UTC hours."""

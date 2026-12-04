@@ -35,9 +35,18 @@ def smoke_cfg(**over):
 
 
 def copy_export(network, out):
-    if not (SMOKE / "export/prices.csv").exists():
+    """The real export of the E1 smoke network by scripts/lt_export_network.py (lt-export-2)."""
+    if not (SMOKE / "export-2/state.csv").exists():
         pytest.skip("E1 smoke export is local-only")
-    shutil.copytree(SMOKE / "export", out)
+    shutil.copytree(SMOKE / "export-2", out)
+
+
+def tampered_export(change):
+    """A copy of the real export with one recorded fact changed (the check must catch it)."""
+    def exporter(network, out):
+        copy_export(network, out)
+        change(out)
+    return exporter
 
 
 def test_missing_network_blocks(tmp_path):
@@ -50,9 +59,34 @@ def test_real_export_becomes_model_prices(tmp_path):
         pytest.skip("E1 smoke network is local-only")
     mats, checks = B.export_task("smoke", smoke_cfg(), exporter=copy_export).fn(ctx(tmp_path, "2013-03-01", {}))
     assert all(c.passed for c in checks)
-    assert [m.asset_key for m in mats] == ["bronze.lt_pypsa_export__smoke", "silver.lt_model_prices__smoke"]
+    assert [m.asset_key for m in mats] == ["bronze.lt_pypsa_export__smoke", "silver.lt_model_prices__smoke",
+                                           "silver.lt_model_state__smoke"]
     df = pl.read_parquet(absolute_path(str(tmp_path), mats[1].uri))
     assert df.height == 35 and df["price"].null_count() == 0 and set(df["run"]) == {"smoke"}
+    state = pl.read_parquet(absolute_path(str(tmp_path), mats[2].uri))
+    assert state.height == 35
+    assert state.drop("storage_soc_frac").null_count().sum_horizontal().item() == 0   # null only where no storage
+    assert state.filter(pl.col("storage_energy_mwh") > 0)["storage_soc_frac"].null_count() == 0
+    assert {"residual_load_mw", "spare_capacity_mw", "vre_curtailment_mw", "storage_soc_frac"} <= set(state.columns)
+    # residual load = load - available variable renewables (the definition the calibration relies on)
+    assert (state["residual_load_mw"] - (state["load_mw"] - state["vre_available_mw"])).abs().max() < 1e-9
+
+
+def test_state_balance_failure_blocks_the_state_but_not_the_raw_export(tmp_path):
+    def break_balance(out):
+        summary = json.loads((out / "summary.json").read_text())
+        summary["state_checks"]["system_ac_import_gap_mw"] = 250.0      # e.g. a component left out
+        (out / "summary.json").write_text(json.dumps(summary))
+    mats, checks = B.export_task("smoke", smoke_cfg(), exporter=tampered_export(break_balance)).fn(ctx(tmp_path, "2013-03-01", {}))
+    assert [m.asset_key for m in mats] == ["bronze.lt_pypsa_export__smoke"]
+    assert not {c.check_name: c.passed for c in checks}["state_balance_closes"]
+
+
+def test_missing_state_file_blocks(tmp_path):
+    mats, checks = B.export_task("smoke", smoke_cfg(), exporter=tampered_export(lambda out: (out / "state.csv").unlink())).fn(
+        ctx(tmp_path, "2013-03-01", {}))
+    assert [m.asset_key for m in mats] == ["bronze.lt_pypsa_export__smoke"]
+    assert not {c.check_name: c.passed for c in checks}["state_exported"]
 
 
 def test_wrong_snapshot_count_keeps_raw_but_writes_no_silver(tmp_path):

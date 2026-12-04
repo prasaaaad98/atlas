@@ -6,8 +6,11 @@ Who calls it: defs/__init__.py registration; triggered by hand (`submit`) after 
 
 Tasks (one pipeline per run in config/lt/benchmark.yaml; partition = first UTC day):
   export   subprocess to scripts/lt_export_network.py in the PyPSA env; the raw export (CSV+JSON)
-           is kept immutable under bronze; silver model prices are written only if the solve is
-           complete: expected hour count, every price finite, no load shedding.
+           is kept immutable under bronze; silver model prices and silver model system state
+           (E3 calibration inputs: residual load, spare capacity, curtailment, storage) are
+           written only if the solve is complete (expected hour count, every price finite, no load
+           shedding) and the exported state balances (system balance incl. losses, line ratings,
+           stored line flows).
   compare  hash-checked model prices + observed silver prices -> gold hourly metrics and daily
            spreads/battery margins (atlas_pipelines.lt.compare). Research diagnostics only.
   evaluate per year and battery: revenue on model prices vs observed prices, reconciled with the
@@ -42,6 +45,11 @@ VERSION = "lt-benchmark-1"
 TZ = "Europe/Brussels"     # local day of the ENTSO-E zones being validated (market registry)
 
 
+# Largest acceptable gap (MW) in the exporter's state checks. Measured on the solved 2023/2024
+# networks: 1.4e-5 MW system balance, 3e-6 MW vs stored flows; 1 MW leaves room for float noise only.
+STATE_TOL_MW = 1.0
+
+
 def load_runs(path: Path | None = None) -> dict:
     raw = yaml.safe_load((path or REPO_ROOT / "config/lt/benchmark.yaml").read_text(encoding="utf-8"))
     if raw.get("version") != 1:
@@ -71,6 +79,7 @@ def slug(run: str) -> str:
 def export_task(run: str, cfg: dict, *, exporter=None) -> TaskDef:
     s = slug(run)
     raw_asset, model_asset = f"bronze.lt_pypsa_export__{s}", f"silver.lt_model_prices__{s}"
+    state_asset = f"silver.lt_model_state__{s}"
 
     def default_exporter(network: Path, out: Path) -> None:
         python = pypsa_python()
@@ -87,7 +96,7 @@ def export_task(run: str, cfg: dict, *, exporter=None) -> TaskDef:
         prices_path, summary_path = out / "prices.csv", out / "summary.json"
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         mats = [Materialization(raw_asset, ctx.partition_key, relative_uri(ctx.lake_root, summary_path), 1,
-                                sha256_file(summary_path), "lt-export-1", VERSION)]
+                                sha256_file(summary_path), summary.get("export_version", "lt-export-1"), VERSION)]
         first = datetime.fromisoformat(cfg["first_utc"].replace("Z", "+00:00"))
         checks = [
             CheckResult("snapshot_count", "blocking", summary["snapshots"] == cfg["hours"],
@@ -101,6 +110,19 @@ def export_task(run: str, cfg: dict, *, exporter=None) -> TaskDef:
                         {"load_shed_mwh": summary["load_shed_mwh"]}),
             CheckResult("network_hash_recorded", "warn", bool(summary.get("sha256")), {"sha256": summary.get("sha256")}),
         ]
+        # E3 system state (lt-export-2). The exporter derives AC imports (stored line flows are
+        # incomplete after a rolling-horizon solve); these checks are what make the derived values
+        # trustworthy: system balance incl. losses, line ratings, agreement with stored flows.
+        state_path = out / "state.csv"
+        sc = summary.get("state_checks") or {}
+        checks.append(CheckResult("state_exported", "blocking", state_path.is_file() and bool(sc),
+                                  {"state_csv": state_path.is_file(), "export_version": summary.get("export_version")}))
+        if state_path.is_file() and sc:
+            stored_gap = sc.get("implied_vs_stored_line_flow_gap_mw")
+            checks.append(CheckResult(
+                "state_balance_closes", "blocking",
+                sc["system_ac_import_gap_mw"] <= STATE_TOL_MW and sc["ac_import_over_line_rating_mw"] <= STATE_TOL_MW
+                and (stored_gap is None or stored_gap <= STATE_TOL_MW), {**sc, "tolerance_mw": STATE_TOL_MW}))
         if not all(c.passed for c in checks if c.severity == "blocking"):
             return mats, checks
         rows = list(csv.DictReader(io.StringIO(prices_path.read_text(encoding="utf-8"))))
@@ -109,9 +131,15 @@ def export_task(run: str, cfg: dict, *, exporter=None) -> TaskDef:
         write_parquet_atomic(df, target)
         mats.append(Materialization(model_asset, ctx.partition_key, relative_uri(ctx.lake_root, target), df.height,
                                     sha256_file(target), "lt-model-prices-1", VERSION))
+        state = compare.parse_state(list(csv.DictReader(io.StringIO(state_path.read_text(encoding="utf-8")))))
+        state = state.with_columns(pl.lit(run).alias("run"), pl.lit(summary["sha256"]).alias("network_sha256"))
+        target = attempt_dir(ctx.lake_root, "silver", f"lt_model_state__{s}", "date", ctx.partition_key, ctx.attempt_id) / "part-0.parquet"
+        write_parquet_atomic(state, target)
+        mats.append(Materialization(state_asset, ctx.partition_key, relative_uri(ctx.lake_root, target), state.height,
+                                    sha256_file(target), "lt-model-state-1", VERSION))
         return mats, checks
 
-    return TaskDef("export", run_fn, asset_outputs=(raw_asset, model_asset))
+    return TaskDef("export", run_fn, asset_outputs=(raw_asset, model_asset, state_asset))
 
 
 def compare_task(run: str, cfg: dict) -> TaskDef:
