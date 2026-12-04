@@ -44,6 +44,13 @@ from atlas_pipelines.core.runner import run_pipeline
 from atlas_pipelines.defs import build_pipelines
 
 
+def submit_key(pipeline: str, day, priority: str, rerun_at=None) -> str:
+    """Idempotency key of a CLI submit: the same partition submitted twice returns the same run.
+    A deliberate re-run (--rerun) gets its own key, stamped with when it was asked for."""
+    key = f"cli:{pipeline}:{day.isoformat()}:{priority}"
+    return key if rerun_at is None else f"{key}:rerun-{rerun_at.strftime('%Y%m%dT%H%M%SZ')}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="atlas_pipelines")
     ap.add_argument("--lake-root", default=None, help="path or file:// URI (default: $LAKE_ROOT or ./lake)")
@@ -67,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--priority", default="adhoc", choices=["live", "backfill", "adhoc"])
     sm.add_argument("--deadline-in", type=float, help="explicit deadline: this many seconds from now (else the pipeline's rule)")
     sm.add_argument("--deadline-at", type=float, help="explicit deadline as a Unix timestamp (else the pipeline's rule)")
+    sm.add_argument("--rerun", action="store_true",
+                    help="ask for a new run even if this partition was submitted before (key records when)")
     lm = sub.add_parser("limits")
     lm.add_argument("action", choices=["sync"])
     sc = sub.add_parser("schedule")
@@ -465,8 +474,10 @@ def atlas_command(args, pipelines, lake: str) -> int:
             last = parse_partition_date(args.to) if args.to else first
             trigger = {"live": "schedule", "backfill": "backfill", "adhoc": "manual"}[args.priority]
             code, day = 0, first
+            from datetime import datetime, timezone
+            rerun_at = datetime.now(timezone.utc) if args.rerun else None
             while day <= last:
-                key = f"cli:{args.pipeline}:{day.isoformat()}:{args.priority}"
+                key = submit_key(args.pipeline, day, args.priority, rerun_at)
                 body = {"idempotency_key": key, "pipeline": args.pipeline, "partition_key": day.isoformat(),
                         "trigger": trigger, "priority_class": args.priority}
                 if args.deadline_in is not None or args.deadline_at is not None:

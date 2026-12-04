@@ -172,6 +172,7 @@ def cmd_score(args, cfg, runs) -> int:
                                      "distribution": cal.distribution_checks(c, joined), "specs": per_spec,
                                      "daily_price_smape": m.get((None, "daily_price_smape"))}
     out = OUT / cfg["calibration_version"] / args.run / args.zone / f"score_{args.year}_{'in_sample' if args.in_sample else 'out_of_sample'}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)   # the scored run may differ from the fit run
     out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"{args.run} {args.zone} {args.year} ({'in sample' if args.in_sample else 'OUT OF SAMPLE'})"
           + (f"  window {window[0]}..{window[1]} (naive: same period of {args.year - 1})" if window else ""))
