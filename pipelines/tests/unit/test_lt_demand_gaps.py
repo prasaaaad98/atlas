@@ -177,3 +177,16 @@ def test_latest_dir_never_crosses_years(tmp_path):
     y23.mkdir()                                                   # newer stamp wins within a year
     assert latest_dir(tmp_path, "entsoe-demand-gaps", 2023, 2023) == y23
     assert latest_dir(tmp_path, "operator-demand-gaps", 2023, 2023) is None
+
+
+def test_estimate_run_limit_override_is_per_year_only():
+    """Owner 2026-12-04: 2025 runs up to 5 h may be estimated (flagged, masked); other years stay at 2."""
+    from atlas_pipelines.lt import demand_gaps as g
+
+    cfg = {"method": "linear", "max_run_hours": 2, "max_run_hours_by_year": {2025: 5}}
+    assert g.max_run_hours(cfg, 2025) == 5
+    assert g.max_run_hours(cfg, 2023) == 2 and g.max_run_hours(cfg, 2024) == 2
+    for bad in ({"method": "linear"}, {"method": "spline", "max_run_hours": 2},
+                {"method": "linear", "max_run_hours": 2, "max_run_hours_by_year": {2025: "5"}}):
+        with pytest.raises(ValueError):
+            g.max_run_hours(bad, 2025)

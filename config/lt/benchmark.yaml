@@ -76,7 +76,8 @@ runs:
 
   # ADR-E09 Germany hindcasts: 2024 is the E3 selection year, 2025 the pre-registered test year.
   # Same model as atlas-hist-year-2023 (baseline, no hydro patches); only year inputs differ.
-  # Germany scope: DE_LU only. masked_hours is added once that year's demand supplement is built.
+  # Germany scope: DE_LU only. 2024: all 8 demand gaps observed (no estimates, no mask);
+  # 2025: 15 flagged estimates (owner exceptions 2026-12-03/04), masked.
   atlas-hist-year-2024:
     pypsa_config: config/lt/pypsa/atlas-hist-year-2024.yaml
     network: local_only/lt/pypsa-eur/results/atlas-hist-year-2024/networks/solved_2050.nc
@@ -91,6 +92,7 @@ runs:
     network: local_only/lt/pypsa-eur/results/atlas-hist-year-2025/networks/solved_2050.nc
     first_utc: "2025-01-01T00:00:00Z"
     hours: 8760
+    masked_hours: local_only/lt/demand-supplement/entsoe-demand-gaps-y2025-20261204T050351Z/masked_hours.json
     currency: EUR
     zones:
       DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}

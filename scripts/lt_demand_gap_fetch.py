@@ -289,8 +289,8 @@ def estimate(args) -> int:
 
     cfg, _, load, gaps = load_inputs(args.year)
     est_cfg = cfg.get("estimate") or {}
-    if est_cfg.get("method") != "linear" or not isinstance(est_cfg.get("max_run_hours"), int):
-        raise ValueError("config/lt/demand_gaps.yaml estimate: needs method linear and an integer max_run_hours")
+    max_run = g.max_run_hours(est_cfg, cfg["year"])
+    approval = "owner exception 2026-12-03" + (", extended to 5 h for 2025 on 2026-12-04" if max_run != est_cfg["max_run_hours"] else "")
     entsoe_dir, _ = latest_entsoe_build(cfg["year"])
     final_path = entsoe_dir / "report-final.json"
     if not final_path.exists():
@@ -311,11 +311,11 @@ def estimate(args) -> int:
         for r in observed:
             if r["country"] == c:
                 series[datetime.fromisoformat(r["utc"])] = float(r["load_mw"])
-        est, unresolved = g.interpolate_short_runs(series, hours, est_cfg["max_run_hours"])
+        est, unresolved = g.interpolate_short_runs(series, hours, max_run)
         for h, v in sorted(est.items()):
             rows.append({"utc": h.strftime("%Y-%m-%d %H:%M:%S"), "country": c, "load_mw": repr(v), "source_file": "",
                          "source_sha256": "", "method": f"ESTIMATED linear interpolation between observed neighbours "
-                                                        f"(owner exception 2026-12-03, max run {est_cfg['max_run_hours']} h)",
+                                                        f"({approval}, max run {max_run} h)",
                          "kind": "estimated"})
         still += [{**u, "country": c} for u in unresolved]
     fields = ["utc", "country", "load_mw", "source_file", "source_sha256", "method", "kind"]

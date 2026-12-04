@@ -121,9 +121,10 @@ conventional:
   dynamic_fuel_price: true
 
 # Atlas patch 0006: demand hours missing in all upstream archives for 2025: 16 missing hours (DK 11, FR 4, CH 1; 8 ENTSO-E requests)
-# ENTSO-E fetch 2026-12-04 (owner-run) supplied 1 (FR 2025-03-30 02:00). ENTSO-E itself lacks 14 (DK 11,
-# FR 2025-12-10 15-17 UTC); CH 2025-10-26 00:00 failed the 1% overlap check (ENTSO-E differs from the
-# archive by up to 14% on that day with no hour shift; likely a later revision). PENDING: owner-run
-# `make lt-demand-gaps-operator-fetch YEAR=2025` (Energinet, RTE), then operator-build; any rest only via
-# the owner's flagged-estimate exception. Until then no supplement is set and the build stops (never filled).
-atlas: {}
+# Supplement: 1 ENTSO-E observation (FR 2025-03-30 02:00, overlap passed) + 15 flagged linear estimates
+# (owner exceptions 2026-12-03 and 2026-12-04, runs up to 5 h for 2025 only): CH 2025-10-26 00:00 (ENTSO-E
+# fails the 1% overlap), DK 11 h (absent at ENTSO-E; Energinet lacks 2025-01-07 18:00, the other days were rate limited),
+# FR 2025-12-10 15-17 UTC (RTE fails the 1% overlap). None German; masked_hours.json next to the file
+# lists them and the benchmark masks them. Path relative to the PyPSA-Eur directory.
+atlas:
+  demand_supplement: ../demand-supplement/entsoe-demand-gaps-y2025-20261204T050351Z/supplement-complete.csv

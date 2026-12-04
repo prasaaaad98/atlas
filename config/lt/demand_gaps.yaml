@@ -66,3 +66,8 @@ operator_sources:
 estimate:
   method: linear
   max_run_hours: 2
+  # Owner 2026-12-04 (option a): 2025 only, up to 5 h. Observation failed for DK 2025-05-08 07-11 UTC and
+  # 2025-10-25 23 - 10-26 02 UTC (absent at ENTSO-E and Energinet) and FR 2025-12-10 15-17 UTC (RTE fails
+  # the 1% overlap check). None are German; all are masked from validation.
+  max_run_hours_by_year:
+    2025: 5

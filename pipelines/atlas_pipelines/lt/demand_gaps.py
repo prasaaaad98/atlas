@@ -140,6 +140,17 @@ def overlap_check(fetched: dict, archive_day: dict, gap_hours: set, tol: float, 
             "over_tolerance": [h.isoformat() for h, r in zip(both, rel) if r > tol][:10]}
 
 
+def max_run_hours(est_cfg: dict, year: int) -> int:
+    """Longest run (hours) the owner's flagged-estimate exception covers in `year`: the default
+    max_run_hours unless max_run_hours_by_year names the year (owner 2026-12-04: 2025 -> 5 h)."""
+    if est_cfg.get("method") != "linear" or not isinstance(est_cfg.get("max_run_hours"), int):
+        raise ValueError("estimate: needs method linear and an integer max_run_hours")
+    value = (est_cfg.get("max_run_hours_by_year") or {}).get(year, est_cfg["max_run_hours"])
+    if not isinstance(value, int) or value < 1:
+        raise ValueError(f"estimate: max run for {year} must be a positive integer, got {value!r}")
+    return value
+
+
 def interpolate_short_runs(series: dict, missing: list, max_run: int) -> tuple[dict, list[dict]]:
     """OWNER EXCEPTION (config `estimate`): linear interpolation for runs of <= max_run missing hours.
 
