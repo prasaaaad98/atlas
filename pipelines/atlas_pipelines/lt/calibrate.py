@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import date, datetime
 
 import numpy as np
 import polars as pl
@@ -186,6 +186,30 @@ def score_label(artefact: dict, year: int, in_sample: bool) -> str:
     if not fitted and in_sample:
         raise ValueError(f"{year} is not a fit year; in_sample would mislabel an out-of-sample score")
     return "in_sample" if fitted else "out_of_sample"
+
+
+def score_window(cfg: dict, year: int) -> tuple[date, date] | None:
+    """Pre-registered evaluation window (local dates, inclusive) for `year`, or None for the full year.
+    ADR-E10 option (a), owner 2026-12-04: 2025 is judged on 2025-01-01..09-30 because DE_LU day-ahead
+    is 15-minute from 2025-10-01 and an hourly model cannot carry intra-hour spreads. Fixed in config
+    before the test year is looked at; a window outside its own year is a config error."""
+    w = (cfg.get("score_windows") or {}).get(year)
+    if w is None:
+        return None
+    first = date.fromisoformat(str(w["first_local_date"]))
+    last = date.fromisoformat(str(w["last_local_date"]))
+    if not (first.year == last.year == year and first <= last):
+        raise ValueError(f"score window {first}..{last} must be ordered and inside {year}")
+    return first, last
+
+
+def previous_period(first: date, last: date) -> tuple[date, date]:
+    """Same calendar period one year earlier: the naive "last year's revenue" forecast on the same
+    days as the window. A window starting or ending on 29 February has no twin (refused)."""
+    try:
+        return first.replace(year=first.year - 1), last.replace(year=last.year - 1)
+    except ValueError:
+        raise ValueError(f"window {first}..{last} has no previous-year day for 29 February") from None
 
 
 def distribution_checks(cal: pl.DataFrame, observed: pl.DataFrame) -> dict:

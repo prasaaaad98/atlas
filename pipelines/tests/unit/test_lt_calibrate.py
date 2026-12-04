@@ -152,3 +152,20 @@ def test_daily_shape_mapping_fits_only_complete_days_and_applies_only_to_them(pa
     assert art["params"]["all"]["days"] == p.height // 24 - 1            # the day with a gap is left out
     with pytest.raises(ValueError, match="complete UTC days"):
         cal.apply(art, gap.select("interval_start_utc", "model"))
+
+
+def test_score_window_is_pre_registered_and_never_crosses_years():
+    """ADR-E10 option (a): 2025 is judged on its hourly-priced days only (DE_LU day-ahead is
+    15-minute from 2025-10-01); the naive forecast is the previous year's same calendar period."""
+    cfg = {"score_windows": {2025: {"first_local_date": date(2025, 1, 1), "last_local_date": date(2025, 9, 30)}}}
+    assert cal.score_window(cfg, 2025) == (date(2025, 1, 1), date(2025, 9, 30))
+    assert cal.score_window(cfg, 2024) is None                      # full year
+    assert cal.previous_period(date(2025, 1, 1), date(2025, 9, 30)) == (date(2024, 1, 1), date(2024, 9, 30))
+    bad = {"score_windows": {2025: {"first_local_date": date(2024, 12, 1), "last_local_date": date(2025, 9, 30)}}}
+    with pytest.raises(ValueError, match="inside 2025"):
+        cal.score_window(bad, 2025)
+    rev = {"score_windows": {2025: {"first_local_date": "2025-09-30", "last_local_date": "2025-01-01"}}}
+    with pytest.raises(ValueError, match="inside 2025"):
+        cal.score_window(rev, 2025)
+    with pytest.raises(ValueError, match="no previous-year day"):
+        cal.previous_period(date(2024, 2, 29), date(2024, 3, 31))     # a leap day has no 2023 twin

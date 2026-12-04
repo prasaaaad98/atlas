@@ -121,6 +121,9 @@ conventional:
   dynamic_fuel_price: true
 
 # Atlas patch 0006: demand hours missing in all upstream archives for 2025: 16 missing hours (DK 11, FR 4, CH 1; 8 ENTSO-E requests)
-# per `make lt-demand-gaps-fetch DRY=1 YEAR=2025` (2026-12-04); PENDING owner-run fetch. Until then no supplement is set, and any missing hour stops the build
-# (upstream filling stays off; never filled).
+# ENTSO-E fetch 2026-12-04 (owner-run) supplied 1 (FR 2025-03-30 02:00). ENTSO-E itself lacks 14 (DK 11,
+# FR 2025-12-10 15-17 UTC); CH 2025-10-26 00:00 failed the 1% overlap check (ENTSO-E differs from the
+# archive by up to 14% on that day with no hour shift; likely a later revision). PENDING: owner-run
+# `make lt-demand-gaps-operator-fetch YEAR=2025` (Energinet, RTE), then operator-build; any rest only via
+# the owner's flagged-estimate exception. Until then no supplement is set and the build stops (never filled).
 atlas: {}

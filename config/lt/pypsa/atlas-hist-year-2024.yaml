@@ -120,7 +120,9 @@ data:
 conventional:
   dynamic_fuel_price: true
 
-# Atlas patch 0006: demand hours missing in all upstream archives for 2024: 8 missing hours, all on 2024-01-01 (CH CZ DK FR NO PL PT SE; 8 ENTSO-E requests)
-# per `make lt-demand-gaps-fetch DRY=1 YEAR=2024` (2026-12-04); PENDING owner-run fetch. Until then no supplement is set, and any missing hour stops the build
-# (upstream filling stays off; never filled).
-atlas: {}
+# Atlas patch 0006: demand hours missing in all upstream archives for 2024: 8 missing hours, all on
+# 2024-01-01 00:00 UTC (CH CZ DK FR NO PL PT SE). All 8 supplied by ENTSO-E 6.1.A observations
+# (owner-run fetch 2026-12-04; each day passed the 1% overlap check, 23 hours compared, max diff 0).
+# No operator data and no estimates, so no masked hours. Path relative to the PyPSA-Eur directory.
+atlas:
+  demand_supplement: ../demand-supplement/entsoe-demand-gaps-y2024-20261204T050142Z/supplement.csv

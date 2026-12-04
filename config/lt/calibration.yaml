@@ -13,6 +13,14 @@ split:
   select_years: [2024]
   test_years: [2025]          # looked at once, after the selected method is frozen
 
+# Pre-registered evaluation windows (local dates, inclusive); a year not listed is scored in full.
+# Owner decision 2026-12-04 (ADR-E10 option a), before 2025 is looked at: DE_LU day-ahead is
+# 15-minute from 2025-10-01 and the index computes those days on 15-minute prices, which an hourly
+# model cannot carry. 2025 is judged on its hourly days; the naive forecast ("last year's revenue")
+# uses the same calendar period of 2024. Q4 2025 is reported separately as a diagnostic.
+score_windows:
+  2025: {first_local_date: 2025-01-01, last_local_date: 2025-09-30}
+
 # Seasons by calendar month of the UTC hour (the model and the observed side share UTC hours).
 seasons:
   winter: [12, 1, 2]

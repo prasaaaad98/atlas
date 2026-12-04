@@ -127,9 +127,21 @@ def cmd_score(args, cfg, runs) -> int:
         prev = index_for(args.zone, args.year - 1)
     except ValueError:
         prev = None                                       # naive forecast unavailable; reported as such
+    window = cal.score_window(cfg, args.year)
+    if window is not None:
+        # Pre-registered window (ADR-E10 option a). Calibration is still applied to the full year
+        # (daily methods need complete UTC days); only the compared days, the index and the naive
+        # forecast are restricted, all to the same calendar period.
+        first, last = window
+        joined = joined.filter(pl.col("local_date").is_between(first, last))
+        index = index.filter(pl.col("local_date").is_between(first, last))
+        if prev is not None:
+            p_first, p_last = cal.previous_period(first, last)
+            prev = prev.filter(pl.col("local_date").is_between(p_first, p_last))
     specs = representative_specs()
     result = {"run": args.run, "fit_run": args.fit_run or args.run, "zone": args.zone, "year": args.year,
-              "calibration_version": cfg["calibration_version"], "methods": {}}
+              "calibration_version": cfg["calibration_version"], "methods": {},
+              "score_window": [d.isoformat() for d in window] if window else None}
     for method in args.methods or list(cfg["candidates"]):
         art = json.loads((art_dir / f"{method}.json").read_text(encoding="utf-8"))
         label = cal.score_label(art, args.year, args.in_sample)
@@ -161,7 +173,8 @@ def cmd_score(args, cfg, runs) -> int:
                                      "daily_price_smape": m.get((None, "daily_price_smape"))}
     out = OUT / cfg["calibration_version"] / args.run / args.zone / f"score_{args.year}_{'in_sample' if args.in_sample else 'out_of_sample'}.json"
     out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"{args.run} {args.zone} {args.year} ({'in sample' if args.in_sample else 'OUT OF SAMPLE'})")
+    print(f"{args.run} {args.zone} {args.year} ({'in sample' if args.in_sample else 'OUT OF SAMPLE'})"
+          + (f"  window {window[0]}..{window[1]} (naive: same period of {args.year - 1})" if window else ""))
     print(f"{'method':18} {'spec':10} {'rev err':>8} {'capture':>8} {'TB2 ratio':>9} {'naive err':>9} {'pass':>5}")
     for method, r in result["methods"].items():
         for sid, e in r["specs"].items():
