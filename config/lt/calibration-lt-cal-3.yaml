@@ -1,0 +1,66 @@
+# LT price calibration lt-cal-3 (E3 follow-up): fixes the price LEVEL of lt-cal-2 (ADR-E12).
+# Read by atlas_pipelines.lt.calibrate and scripts/lt_calibrate.py (--config config/lt/calibration-lt-cal-3.yaml).
+# Pre-registered 2026-12-05 (owner: "go with your order and recommendations") BEFORE any Q4 2025
+# price is compared: candidates, settings, the level-check window and the selection rule below are
+# fixed here; changing them after the level check is a new calibration version.
+# History: lt-cal-2 daily_shape_state_adder passed the one-time 2025 test (ADR-E09, Jan-Sep) on battery
+# revenue, but its daily-level quantile map, anchored on 2023's price range, put the calibrated mean
+# 20% low in 2024 and 2025 (raw model +5% / -9%). 2024 and 2025 Jan-Sep have now been seen, so they
+# are not independent evidence for this version: lt-cal-3's independent check is the untouched
+# Q4 2025 daily mean price (15-minute market; the daily mean is still comparable).
+version: 1
+calibration_version: lt-cal-3
+
+split:
+  fit_years: [2023]
+  select_years: [2024]
+  test_years: []              # no untouched revenue year left; see level_check
+
+# Revenue re-checks on 2025 use the same pre-registered window as lt-cal-2 (ADR-E10 option a).
+score_windows:
+  2025: {first_local_date: 2025-01-01, last_local_date: 2025-09-30}
+
+# Independent level check (never used to fit): local days, daily mean price, observed time-weighted
+# over its own intervals (15-minute from 2025-10-01), model over the day's hours. Days with a masked
+# (estimated-input) hour or an incomplete observed day are excluded and counted.
+level_check:
+  run: atlas-hist-year-2025-vre
+  first_local_date: 2025-10-01
+  last_local_date: 2025-12-31
+
+# Selection rule (fixed now): among the candidates whose battery revenue still passes the ADR-E09
+# thresholds on 2024 (out of sample) at 1h/2h/4h, pick the smallest absolute level bias on the
+# level check; daily-mean MAE breaks a tie within 1 EUR/MWh. If none passes on 2024, lt-cal-2 stays
+# in use and the gap is reported. 2025 Jan-Sep revenue is reported, labelled "seen".
+selection:
+  revenue_gate_year: 2024
+  level_metric: abs_bias_eur_mwh
+  tie_break: mae_eur_mwh
+  tie_tolerance_eur_mwh: 1.0
+
+seasons:
+  winter: [12, 1, 2]
+  spring: [3, 4, 5]
+  summer: [6, 7, 8]
+  autumn: [9, 10, 11]
+
+min_fit_hours_per_season: 1500
+
+candidates:
+  identity: {}                         # raw model, the level reference
+  daily_shape_state_adder:             # lt-cal-2's frozen method, refitted identically (reference)
+    knots: 201
+    surplus_threshold_gw: 0.1
+    surplus_bins: 5
+    margin_bins: 10
+    min_bin_hours: 50
+  state_adder_raw_level:               # level = the raw model's daily mean
+    surplus_threshold_gw: 0.1
+    surplus_bins: 5
+    margin_bins: 10
+    min_bin_hours: 50
+  state_adder_linear_level:            # level = a + b x model daily mean, per season (2023 OLS)
+    surplus_threshold_gw: 0.1
+    surplus_bins: 5
+    margin_bins: 10
+    min_bin_hours: 50

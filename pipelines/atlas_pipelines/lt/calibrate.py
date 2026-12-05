@@ -27,16 +27,24 @@ import polars as pl
 
 from atlas_pipelines.core.task import CheckResult
 
-CODE_VERSION = "lt-calibrate-2"
-# lt-calibrate-2 adds the system-state methods; the four lt-calibrate-1 methods are unchanged, so
-# lt-cal-1 artefacts stay applicable (reproducible) under this code.
-COMPATIBLE_CODE_VERSIONS = ("lt-calibrate-1", CODE_VERSION)
+CODE_VERSION = "lt-calibrate-3"
+# lt-calibrate-2 added the system-state methods, lt-calibrate-3 the two level variants of
+# daily_shape_state_adder; earlier methods are unchanged, so lt-cal-1/2 artefacts stay applicable.
+COMPATIBLE_CODE_VERSIONS = ("lt-calibrate-1", "lt-calibrate-2", CODE_VERSION)
+# lt-calibrate-3 (ADR-E12): the lt-cal-2 daily-level quantile map is anchored on the fit year's price
+# range, so a cheaper year lands in its tail (2024: level -20% while the raw model was +5%). These keep
+# daily_shape_state_adder's within-day shape and adder but take the daily level from the raw model
+# (raw_level) or from one straight line per season (linear_level), neither bounded by the fit range.
+LEVEL_METHODS = ("state_adder_raw_level", "state_adder_linear_level")
 METHODS = ("identity", "variance_scaling", "quantile_mapping", "daily_shape_mapping",
-           "regression_system_state", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder")
+           "regression_system_state", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder",
+           *LEVEL_METHODS)
 # Methods that need the model's system state at the zone bus (silver.lt_model_state, lt-export-2).
-STATE_METHODS = ("regression_system_state", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder")
-DAILY_METHODS = ("daily_shape_mapping", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder")
-STATE_SHAPE_METHODS = ("daily_shape_state", "daily_shape_state_adder")   # need within-day state deviations
+STATE_METHODS = ("regression_system_state", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder",
+                 *LEVEL_METHODS)
+DAILY_METHODS = ("daily_shape_mapping", "daily_shape_state", "scarcity_adder", "daily_shape_state_adder",
+                 *LEVEL_METHODS)
+STATE_SHAPE_METHODS = ("daily_shape_state", "daily_shape_state_adder", *LEVEL_METHODS)   # within-day state deviations
 STATE_INPUTS = ("load_mw", "residual_load_mw", "spare_capacity_mw", "vre_curtailment_mw", "storage_soc_frac")
 FEATURES = ("rl_gw", "spare_frac", "curt_gw", "soc_frac")
 
@@ -183,6 +191,19 @@ def _qm_apply(x: np.ndarray, p: dict) -> np.ndarray:
     return np.where(x > kx[-1], x + (ky[-1] - kx[-1]), y)
 
 
+def _level_fit(method: str, days: pl.DataFrame, what: str) -> dict:
+    """Daily level of a LEVEL_METHODS candidate from complete fit days (model_day, observed_day)."""
+    if method == "state_adder_raw_level":
+        return {"kind": "raw"}
+    x = np.column_stack([np.ones(days.height), days["model_day"].to_numpy()])
+    a, b = _ols(x, days["observed_day"].to_numpy(), what)
+    return {"kind": "linear", "intercept": a, "slope": b}
+
+
+def _level_apply(level: np.ndarray, p: dict) -> np.ndarray:
+    return level.copy() if p["kind"] == "raw" else p["intercept"] + p["slope"] * level
+
+
 def _daily_parts(df: pl.DataFrame, cols: list[str]) -> pl.DataFrame:
     """UTC-day mean and within-day deviation per column (`<c>_day`, `<c>_dev`), plus hours per day.
     UTC days keep this market-generic; a day straddles local midnight by the zone's UTC offset."""
@@ -237,6 +258,15 @@ def fit(method: str, pairs: pl.DataFrame, cfg: dict, zone: str, fit_years: list[
         elif method == "regression_system_state":
             params[name] = {"terms": ["intercept", "model", "rl_gw", "rl_gw^2", "spare_frac", "curt_gw", "soc_frac"],
                             "coef": _ols(_regression_design(s), o, f"season {name}")}
+        elif method in LEVEL_METHODS:
+            days = s.unique(pl.col("interval_start_utc").dt.date(), keep="first")
+            params[name] = {"level": _level_fit(method, days, f"season {name} level"),
+                            "dev_terms": list(DEV_FEATURES),
+                            "dev_coef": _ols(_dev_design(s), s["observed_dev"].to_numpy(), f"season {name}"),
+                            "days": days.height}
+            fitted = (_level_apply(s["model_day"].to_numpy(), params[name]["level"])
+                      + _dev_design(s) @ np.asarray(params[name]["dev_coef"]))
+            params[name]["adder"] = _adder_fit(s, o - fitted, settings)
         elif method in STATE_SHAPE_METHODS:
             days = s.unique(pl.col("interval_start_utc").dt.date(), keep="first")
             params[name] = {"level": _qm_curve(days["model_day"].to_numpy(), days["observed_day"].to_numpy(),
@@ -301,6 +331,10 @@ def apply(artefact: dict, model: pl.DataFrame) -> pl.DataFrame:
             out[sel] = _qm_apply(level[sel], p["level"]) + _qm_apply(dev[sel], p["shape"])
         elif method == "regression_system_state":
             out[sel] = _regression_design(df.filter(pl.Series(sel))) @ np.asarray(p["coef"])
+        elif method in LEVEL_METHODS:
+            sub = parts.filter(pl.Series(sel))
+            out[sel] = (_level_apply(level[sel], p["level"]) + _dev_design(sub) @ np.asarray(p["dev_coef"])
+                        + _adder_apply(sub["curt_gw"].to_numpy(), sub["spare_frac"].to_numpy(), p["adder"]))
         elif method in STATE_SHAPE_METHODS:
             sub = parts.filter(pl.Series(sel))
             out[sel] = _qm_apply(level[sel], p["level"]) + _dev_design(sub) @ np.asarray(p["dev_coef"])
@@ -311,6 +345,17 @@ def apply(artefact: dict, model: pl.DataFrame) -> pl.DataFrame:
             out[sel] = (_qm_apply(level[sel], p["level"]) + _qm_apply(dev[sel], p["shape"])
                         + _adder_apply(sub["curt_gw"].to_numpy(), sub["spare_frac"].to_numpy(), p["adder"]))
     return model.with_columns(pl.Series("calibrated", out))   # caller's rows and columns, in order
+
+
+def daily_means(frame: pl.DataFrame, value: str, minutes: str | None) -> pl.DataFrame:
+    """Time-weighted mean of `value` per local_date and the minutes present that day (`covered_min`).
+    `minutes`: the interval-length column (observed prices, 15 or 60), or None for hourly model rows.
+    Used by the lt-cal-3 level check, which compares days only when both sides cover the whole day."""
+    if minutes is None:
+        frame, minutes = frame.with_columns(pl.lit(60).alias("_min")), "_min"
+    w = pl.col(minutes)
+    agg = frame.group_by("local_date").agg((pl.col(value) * w).sum().alias("_s"), w.sum().alias("covered_min"))
+    return agg.with_columns((pl.col("_s") / pl.col("covered_min")).alias(value)).drop("_s").sort("local_date")
 
 
 def score_label(artefact: dict, year: int, in_sample: bool) -> str:

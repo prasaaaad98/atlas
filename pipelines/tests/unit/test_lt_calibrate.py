@@ -264,3 +264,72 @@ def test_lt_cal_1_artefacts_still_apply(pairs):
     art["code_version"] = "lt-calibrate-0"
     with pytest.raises(ValueError, match="code_version"):
         cal.apply(art, full_days(pairs).select("interval_start_utc", "model"))
+
+
+LCFG = {**SCFG, "candidates": {**SCFG["candidates"],
+        "state_adder_raw_level": {"surplus_threshold_gw": 0.1, "surplus_bins": 5, "margin_bins": 10, "min_bin_hours": 50},
+        "state_adder_linear_level": {"surplus_threshold_gw": 0.1, "surplus_bins": 5, "margin_bins": 10, "min_bin_hours": 50}}}
+
+
+def _day_means(c: pl.DataFrame) -> np.ndarray:
+    day = pl.col("interval_start_utc").dt.date()
+    return c.group_by(day.alias("d")).agg(pl.col("calibrated").mean()).sort("d")["calibrated"].to_numpy()
+
+
+def test_level_methods_follow_a_year_wide_shift_of_the_model_level(state_pairs):
+    """ADR-E12: a cheaper year (real 2023 model prices shifted down 30 EUR/MWh, same system state) moves
+    the raw-level calibration down exactly 30 and the linear one by slope x 30. The lt-cal-2 quantile
+    level map is not bound to that: its shift depends on where the days fall in the 2023 range."""
+    x = state_pairs.drop("observed")
+    cheap = x.with_columns(pl.col("model") - 30.0)
+    for method in ("state_adder_raw_level", "state_adder_linear_level"):
+        art = cal.fit(method, state_pairs, LCFG, "DE_LU", [2023])
+        shift = _day_means(cal.apply(art, cheap)) - _day_means(cal.apply(art, x))
+        lv = art["params"]["all"]["level"]
+        want = -30.0 if lv["kind"] == "raw" else -30.0 * lv["slope"]
+        assert np.allclose(shift, want, atol=1e-9), method
+    qm = cal.fit("daily_shape_state_adder", state_pairs, LCFG, "DE_LU", [2023])
+    qshift = _day_means(cal.apply(qm, cheap)) - _day_means(cal.apply(qm, x))
+    assert qshift.std() > 1.0                       # day-dependent: the 2023-range anchoring being fixed
+
+
+def test_raw_level_keeps_the_model_daily_mean_plus_the_adder(state_pairs):
+    art = cal.fit("state_adder_raw_level", state_pairs, LCFG, "DE_LU", [2023])
+    nobin = {**art, "params": {k: {**p, "adder": {**p["adder"], "surplus": {**p["adder"]["surplus"], "adders": []},
+                                                   "margin": {**p["adder"]["margin"], "adders": []}}}
+                                for k, p in art["params"].items()}}
+    c = cal.apply(nobin, state_pairs.drop("observed"))            # adder off: level + zero-mean deviations
+    day = pl.col("interval_start_utc").dt.date()
+    m = c.group_by(day.alias("d")).agg(pl.col("calibrated").mean(), pl.col("model").mean()).sort("d")
+    assert np.allclose(m["calibrated"].to_numpy(), m["model"].to_numpy(), atol=1e-9)
+
+
+@pytest.mark.parametrize("method", ["state_adder_raw_level", "state_adder_linear_level"])
+def test_level_methods_adder_removes_in_sample_bin_means(state_pairs, method):
+    art = cal.fit(method, state_pairs, LCFG, "DE_LU", [2023])
+    p = art["params"]["all"]["adder"]
+    c = cal.apply(art, state_pairs.drop("observed"))
+    f = cal.state_features(state_pairs)
+    resid = (state_pairs["observed"] - c["calibrated"]).to_numpy()
+    curt, spare = f["curt_gw"].to_numpy(), f["spare_frac"].to_numpy()
+    surplus = curt > p["surplus_threshold_gw"]
+    for name, sel, xv in (("surplus", surplus, curt), ("margin", ~surplus, spare)):
+        if p[name]["adders"]:
+            idx = np.searchsorted(p[name]["edges"], xv[sel], side="right")
+            for b in set(idx.tolist()):
+                assert abs(resid[sel][idx == b].mean()) < 1e-6
+
+
+def test_daily_means_weight_by_minutes_on_real_15_minute_and_dst_days():
+    # Real DE_LU prices: 2025-10-01 (96 quarter-hours) and the 25-hour fall-back day 2025-10-26 (100).
+    obs = observed("DE_LU", date(2025, 10, 1), 1, any_attempt=True)
+    dst = observed("DE_LU", date(2025, 10, 26), 1, any_attempt=True)
+    both = pl.concat([obs, dst], how="diagonal_relaxed").filter(pl.col("local_date").is_in([date(2025, 10, 1), date(2025, 10, 26)]))
+    d = cal.daily_means(both, "price", "interval_minutes")
+    assert d["covered_min"].to_list() == [24 * 60, 25 * 60]
+    for day, row in zip((date(2025, 10, 1), date(2025, 10, 26)), d.iter_rows(named=True)):
+        sub = both.filter(pl.col("local_date") == day)
+        assert row["price"] == pytest.approx(float(sub["price"].mean()))      # equal 15-min weights
+    # A missing quarter-hour shows as fewer covered minutes (the level check then drops the day).
+    gap = cal.daily_means(both.filter(pl.col("interval_start_utc") != both["interval_start_utc"][5]), "price", "interval_minutes")
+    assert gap["covered_min"][0] == 24 * 60 - 15

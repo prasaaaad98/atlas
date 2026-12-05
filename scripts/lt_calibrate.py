@@ -7,8 +7,11 @@ Run with the pipelines venv from the repo root (offline; reads the local lake on
 
   python scripts/lt_calibrate.py fit   --run atlas-hist-year-2023 [--zone DE_LU]
   python scripts/lt_calibrate.py score --run atlas-hist-year-2023 --year 2023 --in-sample [--methods ...]
+  python scripts/lt_calibrate.py level --config config/lt/calibration-lt-cal-3.yaml --fit-run atlas-hist-year-2023-vre
 
 fit   writes local_only/lt/calibration/<calibration_version>/<run>/<zone>/<method>.json per candidate.
+level compares daily mean prices on the config's level_check window (lt-cal-3; any observed
+      resolution) and writes level_<first>_<last>.json.
 score applies them to <run>'s model prices for --year and writes score_<year>_<label>.json + prints
       the revenue table. A fit year must be scored with --in-sample (refused otherwise, and vice versa).
 Outputs stay local: artefacts are statistics of ENTSO-E prices (not redistributed).
@@ -23,6 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import polars as pl
@@ -284,11 +288,84 @@ def cmd_score(args, cfg, runs) -> int:
     return 0
 
 
+def cmd_level(args, cfg, runs) -> int:
+    lc = cfg.get("level_check")
+    if not lc:
+        raise ValueError(f"{args.config}: no level_check window")
+    if args.run != lc["run"]:
+        raise ValueError(f"level_check is pre-registered on {lc['run']}, asked {args.run}")
+    first, last = date.fromisoformat(str(lc["first_local_date"])), date.fromisoformat(str(lc["last_local_date"]))
+    if {first.year, last.year} & set(cfg["split"]["fit_years"]):
+        raise ValueError("the level check may not overlap a fit year")
+    run, slug_ = runs[args.run], args.run.replace("-", "_")
+    methods = args.methods or list(cfg["candidates"])
+    art_dir = OUT / cfg["calibration_version"] / (args.fit_run or args.run) / args.zone
+    model_full = model_frame(run, slug_, args.zone, state=any(m in cal.STATE_METHODS for m in methods))
+    # Observed: every local day of the window, at its own resolution; a day is used only when its
+    # intervals cover the whole local day (23/24/25 h) once.
+    obs = []
+    d = first
+    while d <= last:
+        obs.append(pl.read_parquet(one_file("silver", f"power_prices__entsoe_{args.zone.lower()}", d.isoformat())))
+        d += timedelta(days=1)
+    obs = pl.concat(obs, how="diagonal_relaxed").filter(pl.col("local_date").is_between(first, last))
+    if obs["interval_start_utc"].is_duplicated().any() or obs["price"].null_count():
+        raise ValueError("observed prices: duplicate intervals or missing values in the window")
+    zone = ZoneInfo(TZ)
+
+    def day_minutes(day: date) -> int:
+        a = datetime.combine(day, datetime.min.time(), zone)
+        b = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone)
+        return int((b.astimezone(timezone.utc) - a.astimezone(timezone.utc)).total_seconds() // 60)
+
+    o_day = cal.daily_means(obs, "price", "interval_minutes").rename({"price": "observed", "covered_min": "obs_min"})
+    masked = mask_of(run)
+    masked_days = {t.astimezone(zone).date() for t in masked}
+    result = {"run": args.run, "fit_run": args.fit_run or args.run, "zone": args.zone,
+              "calibration_version": cfg["calibration_version"], "window": [first.isoformat(), last.isoformat()],
+              "methods": {}}
+    for method in methods:
+        art = json.loads((art_dir / f"{method}.json").read_text(encoding="utf-8"))
+        cols = ["interval_start_utc", "model", *(cal.STATE_INPUTS if method in cal.STATE_METHODS else ())]
+        c = cal.apply(art, model_full.select(cols)).with_columns(
+            pl.col("interval_start_utc").dt.convert_time_zone(TZ).dt.date().alias("local_date"))
+        m_day = cal.daily_means(c.filter(pl.col("local_date").is_between(first, last)), "calibrated", None)
+        j = m_day.join(o_day, on="local_date", how="inner")
+        full_min = pl.Series([day_minutes(x) for x in j["local_date"]])
+        ok = (j["covered_min"] == full_min) & (j["obs_min"] == full_min) & ~j["local_date"].is_in(sorted(masked_days))
+        excluded = sorted(str(x) for x in j.filter(~ok)["local_date"])
+        j = j.filter(ok)
+        diff = j["calibrated"] - j["observed"]
+        result["methods"][method] = {
+            "days": j.height, "excluded_days": excluded,
+            "mean_observed": float(j["observed"].mean()), "mean_calibrated": float(j["calibrated"].mean()),
+            "bias_eur_mwh": float(diff.mean()), "abs_bias_eur_mwh": abs(float(diff.mean())),
+            "relative_bias": float(diff.mean() / j["observed"].mean()), "mae_eur_mwh": float(diff.abs().mean()),
+            "artefact_training_sha256": art["training_pairs_sha256"]}
+    out = OUT / cfg["calibration_version"] / args.run / args.zone / f"level_{first}_{last}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"{args.run} {args.zone} level check {first}..{last} (daily mean price, EUR/MWh)")
+    print(f"{'method':26} {'days':>4} {'observed':>9} {'calibrated':>10} {'bias':>7} {'rel':>6} {'MAE':>6}")
+    for method, r in result["methods"].items():
+        print(f"{method:26} {r['days']:4d} {r['mean_observed']:9.1f} {r['mean_calibrated']:10.1f} "
+              f"{r['bias_eur_mwh']:+7.1f} {r['relative_bias']:+6.1%} {r['mae_eur_mwh']:6.1f}")
+    print(f"excluded days: {next(iter(result['methods'].values()))['excluded_days']}")
+    print(f"written to {out}")
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fit")
     s = sub.add_parser("score")
+    lv = sub.add_parser("level")
+    lv.add_argument("--fit-run", required=True)
+    lv.add_argument("--methods", nargs="*")
+    lv.add_argument("--run", default="atlas-hist-year-2025-vre")
+    lv.add_argument("--zone", default="DE_LU")
+    lv.add_argument("--config", required=True)
     for sp in (f, s):
         sp.add_argument("--run", required=True)
         sp.add_argument("--zone", default="DE_LU")
@@ -307,7 +384,7 @@ def main() -> int:
         print(f"unknown run {args.run!r}", file=sys.stderr)
         return 2
     try:
-        return {"fit": cmd_fit, "score": cmd_score}[args.cmd](args, cfg, runs)
+        return {"fit": cmd_fit, "score": cmd_score, "level": cmd_level}[args.cmd](args, cfg, runs)
     except (ValueError, OSError, KeyError) as exc:
         print(f"calibrate {args.cmd} failed: {exc}", file=sys.stderr)
         return 2
