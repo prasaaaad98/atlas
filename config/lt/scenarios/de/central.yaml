@@ -14,9 +14,12 @@ price_basis: real-2026               # ADR-E05; conversion below
 currency_conversion:                 # owner 2026-12-05: Eurostat HICP all items, euro area (EA20)
   deflator: eurostat prc_hicp (CP00, EA20); Germany fetched for comparison only
   from_year: 2024                    # annual average index (prc_hicp_aind)
-  to_year: 2026                      # mean of the published 2026 monthly indices until the annual average
-                                     # exists (Feb 2027); the months used are recorded in the artefact
-  artefact: PENDING (owner-run fetch, config/lt/e4-fetch-request.yaml)
+  to_year: 2026                      # annual average, else mean of the published 2026 months
+  # FINDING 2026-12-06 (make lt-e4-inputs): the fetched prc_hicp files end at 2025-12 (last updated
+  # 2026-02-06), so no 2026 factor exists in them and none is invented. Latest full year: 2025,
+  # EA20 2024->2025 factor 1.0213 (DE 1.0225). OWNER DECISION PENDING: real 2025 EUR, or fetch the
+  # current HICP dataset that carries 2026 months.
+  artefact: local_only/lt/scenario-drafts/e4-de-inputs-<date>.json (currency.EA20)
 levers:
   solar_pv_gw:        {from: "PEMMDB <node> Solar: Installed capacities Photovoltaic (GW)"}
   wind_onshore_gw:    {from: "PEMMDB <node> Wind: Onshore wind Total (GW)"}
@@ -26,8 +29,11 @@ levers:
   battery_residential: {from: "PEMMDB <node> Battery: Battery Residential (MW, MWh)", note: "behind the meter: NOT in the market fleet (owner 2026-12-05); its effect stays in the BTM fixed load"}
   fuel_prices:        {from: "Fuel_CO2_Prices NT: Natural Gas, Hard coal, Lignite G2 (EUR/net GJ)"}
   co2_price:          {from: "Fuel_CO2_Prices NT: CO2 price (EUR/t)"}
-  demand:             {from: "TYNDP 2026 NT+ Demand.zip (+ BTM fixed load)", note: "owner-run fetch, config/lt/e4-fetch-request.yaml"}
-  hydro_and_interconnectors: {from: "TYNDP 2026 NT+ Hydro-Inflow.zip, Line-data.zip", note: "owner-run fetch; extraction after"}
+  demand:             {from: "Demand.zip Demand/<year>/: ELECTRICITY_MARKET, ELECTRICITY_PROSUMER, EV_FIXED_LOAD_PROFILES_* , ELECTRICITY_PROSUMER_BEHIND_THE_METER_FIXED_LOAD (DE00, LUG1 sheets)",
+                       note: "extracted per component; which components sum to the modelled load and the climate-year mapping are PENDING (see findings)"}
+  hydro:              {from: "Hydro-Inflow.zip: DE00 HRR (daily), HRI/HOL (weekly); LUG1 HRR", note: "LU00 files are identical to LUG1 for every year: LUG1 only, never both"}
+  interconnectors:    {from: "Line-data.zip ReferenceGrid_Electricity.xlsx Year_<year>: Summary Direction 1/2 (MW)", note: "DE00-LUG1 is internal to DE_LU and dropped when summing"}
+  btm_capacities:     {from: "BTM-behind_the_meter.zip Capacities.xlsx DE row 11 (GW, GWh)", note: "home batteries: recorded, not in the market fleet"}
 # Owner 2026-12-05: 2027 has no TYNDP year -> straight-line path per lever from the 2025 hindcast
 # (IRENA 2025 capacities, 2025 fleet) to TYNDP 2030, labelled interpolated on every output.
 year_2027: {method: linear_2025_hindcast_to_2030, label: interpolated}
@@ -43,7 +49,16 @@ weather_years:
   - {year: 2024, label: long winter lull}
   - {year: 2025, label: low wind, high solar}
 calibration: {version: lt-cal-3, method: state_adder_raw_level, config: config/lt/calibration-lt-cal-3.yaml}
+# Findings 2026-12-06 (make lt-e4-inputs on fetch e4-20261205T200227Z), each needing an owner decision:
+#  1. currency: no 2026 HICP in the fetched files (above).
+#  2. demand weather: TYNDP demand comes for 3 projected climate years per target year (SSP245 model
+#     runs), not our historical weather years 2023-2025. Proposed: TYNDP annual energy per component,
+#     hourly shape from the weather year's own load (as in the hindcast), so demand and wind/solar share
+#     one weather year.
+#  3. demand components: market + prosumer + EV (market, prosumer) + BTM net load are separate files;
+#     which sum to the modelled load is documented in the TYNDP README (not fetched; small docx).
+#  4. LUV1 (Vianden pumped storage, DE00-LUV1 1300 MW in every target year) is a separate TYNDP node;
+#     it sells into DE_LU. Include as DE_LU storage or leave outside: owner decision.
 pending:
-  - "owner-run fetch config/lt/e4-fetch-request.yaml (demand, BTM, hydro, grid, economic variants, HICP)"
-  - "extraction of demand, hydro, grid per node and target year (after the fetch)"
-  - "currency conversion artefact (after the fetch)"
+  - "owner decisions: findings 1-4 above"
+  - "scenario PyPSA configs (2027/2030/2035/2040 x weather years) after the decisions"
