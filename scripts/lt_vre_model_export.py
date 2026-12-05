@@ -12,8 +12,9 @@ wind power curves) before export; capacities stay those of the network. Used to 
 change without a re-solve; such an export describes availability only (dispatch is that of the
 original solve and is written as empty).
 
-Writes OUT_DIR/vre_model.csv (snapshot_utc, zone, tech, available_mw, dispatch_mw, capacity_mw) and
-OUT_DIR/vre_model.json (network SHA-256, profile overrides, buses per zone, carriers per tech).
+Writes OUT_DIR/vre_model.csv (snapshot_utc, zone, country, tech, available_mw, dispatch_mw, capacity_mw)
+and OUT_DIR/vre_model.json (network SHA-256, profile overrides, every country's capacity per tech,
+buses per zone, carriers per tech).
 Invariants: every configured bus and carrier that exists is included; a zone whose buses carry none
 of a tech's carriers gets no rows for it (never zeros); a profile must cover every network snapshot.
 """
@@ -29,7 +30,7 @@ import xarray as xr
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
-EXPORT_VERSION = "lt-vre-export-1"
+EXPORT_VERSION = "lt-vre-export-2"
 
 
 def sha256(path: Path) -> str:
@@ -72,24 +73,34 @@ def main(argv=None) -> int:
         pmax.loc[:, p.columns] = p.values
         overrides[carrier] = {"file": str(Path(path)), "sha256": sha256(Path(path))}
     rows = []
+    country_of = n.generators.bus.map(n.buses.country)
     for zone, z in cfg["zones"].items():
         for tech, t in cfg["techs"].items():
-            g = n.generators[n.generators.bus.isin(z["buses"]) & n.generators.carrier.isin(t["carriers"])]
-            if g.empty:
-                continue
-            avail = (pmax[g.index] * g.p_nom_opt).sum(axis=1)
-            disp = None if overrides.keys() & set(g.carrier) else n.generators_t.p[g.index].sum(axis=1)
-            cap = float(g.p_nom_opt.sum())
-            for i, ts in enumerate(n.snapshots):
-                d = "" if disp is None else repr(float(disp.iloc[i]))
-                rows.append(f"{ts.strftime('%Y-%m-%d %H:%M:%S')},{zone},{tech},{float(avail.iloc[i])!r},{d},{cap!r}")
+            # one row set per country inside the zone (DE_LU = DE + LU): capacity totals are national
+            sel = n.generators.bus.isin(z["buses"]) & n.generators.carrier.isin(t["carriers"])
+            for country in sorted(set(country_of[sel])):
+                g = n.generators[sel & (country_of == country)]
+                avail = (pmax[g.index] * g.p_nom_opt).sum(axis=1)
+                disp = None if overrides.keys() & set(g.carrier) else n.generators_t.p[g.index].sum(axis=1)
+                cap = float(g.p_nom_opt.sum())
+                for i, ts in enumerate(n.snapshots):
+                    d = "" if disp is None else repr(float(disp.iloc[i]))
+                    rows.append(f"{ts.strftime('%Y-%m-%d %H:%M:%S')},{zone},{country},{tech},"
+                                f"{float(avail.iloc[i])!r},{d},{cap!r}")
+    # every country's total per technology (all its buses, configured or not): the denominator when
+    # capacities are scaled to national statistics
+    country_cap = {}
+    for tech, t in cfg["techs"].items():
+        g = n.generators[n.generators.carrier.isin(t["carriers"])]
+        for c, mw in g.p_nom_opt.groupby(country_of[g.index]).sum().items():
+            country_cap.setdefault(c, {})[tech] = float(mw)
     if not np.isfinite(pmax.values).all():
         raise ValueError("non-finite availability")
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "vre_model.csv").write_text(
-        "snapshot_utc,zone,tech,available_mw,dispatch_mw,capacity_mw\n" + "\n".join(rows) + "\n", encoding="utf-8")
+        "snapshot_utc,zone,country,tech,available_mw,dispatch_mw,capacity_mw\n" + "\n".join(rows) + "\n", encoding="utf-8")
     meta = {"export_version": EXPORT_VERSION, "network": str(args.network), "network_sha256": sha256(args.network),
-            "snapshots": len(n.snapshots), "profile_overrides": overrides,
+            "snapshots": len(n.snapshots), "profile_overrides": overrides, "country_capacity_mw": country_cap,
             "zones": {k: z["buses"] for k, z in cfg["zones"].items()},
             "techs": {k: t["carriers"] for k, t in cfg["techs"].items()}}
     (args.out_dir / "vre_model.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")

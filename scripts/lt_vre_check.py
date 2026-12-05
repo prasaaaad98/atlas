@@ -106,6 +106,10 @@ def main(argv=None) -> int:
     ap.add_argument("--year", type=int, required=True)
     ap.add_argument("--raw-dir", type=Path, help="neighbour fetch directory (default: newest entsoe-vre-*)")
     ap.add_argument("--zones", nargs="*")
+    ap.add_argument("--capacity-year", type=int,
+                    help="scale each country's capacity to its IRENASTAT total of this year (ADR-E11)")
+    ap.add_argument("--fit-out", type=Path, help="write per zone/tech energy factors k (fit years only)")
+    ap.add_argument("--factors", type=Path, help="apply per zone/tech factors k from a --fit-out file")
     args = ap.parse_args(argv)
     cfg = yaml.safe_load((REPO / "config/lt/vre_check.yaml").read_text())
     psr = {t: c["psr"] for t, c in cfg["techs"].items()}
@@ -113,6 +117,30 @@ def main(argv=None) -> int:
     meta = json.loads((args.model / "vre_model.json").read_text())
     m = pl.read_csv(args.model / "vre_model.csv", try_parse_dates=True)
     rows, report = [], {"code_version": v.CODE_VERSION, "year": args.year, "model": meta, "zones": {}}
+    scales = {}
+    if args.capacity_year:
+        from atlas_pipelines.core.hashing import sha256_bytes
+        irena_files = sorted(REPO.glob(cfg["irena"]["raw_glob"]))
+        if not irena_files:
+            raise SystemExit("no IRENASTAT download; run scripts/lt_irena_capacity_fetch.py fetch")
+        f = irena_files[-1]
+        rec = json.loads(f.with_name(f.name + ".meta.json").read_text())
+        data = f.read_bytes()
+        if rec.get("outcome") != "succeeded" or rec.get("sha256") != sha256_bytes(data):
+            raise SystemExit(f"{f}: receipt mismatch; not used")
+        target = v.irena_totals(data.decode("utf-8-sig"), cfg["irena"]["names"], cfg["irena"]["technology"],
+                                args.capacity_year)
+        model_mw = {(c, t): mw for c, techs in meta["country_capacity_mw"].items() for t, mw in techs.items()}
+        scales, refused = v.capacity_scales(model_mw, target)
+        report["capacity"] = {"source": f.relative_to(REPO).as_posix(), "sha256": rec["sha256"],
+                              "year": args.capacity_year, "irena_mw": {f"{c}|{t}": x for (c, t), x in target.items()},
+                              "scales": {f"{c}|{t}": x for (c, t), x in scales.items()}, "refused": refused}
+    factors = json.loads(args.factors.read_text())["k"] if args.factors else {}
+    if args.fit_out and args.year not in cfg["fit_years"]:
+        raise SystemExit(f"{args.year} is not a fit year {cfg['fit_years']}; factors are learned on fit years only")
+    if args.factors:
+        report["factors"] = {"file": str(args.factors), "k": factors}
+    fitted = {}
     for zone, z in cfg["zones"].items():
         if args.zones and zone not in args.zones:
             continue
@@ -129,11 +157,25 @@ def main(argv=None) -> int:
             if mz.height == 0 or not obs.get(tech):
                 res[tech] = {"note": "no model rows" if mz.height == 0 else "no observed hours"}
                 continue
-            model = {t: (a, c) for t, a, c in mz.select("snapshot_utc", "available_mw", "capacity_mw").iter_rows()}
+            # per-country scale to the national total (1.0 where no scaling was asked or possible),
+            # then the zone's energy factor k when applying fitted factors
+            scale = pl.Series([scales.get((c, tech), 1.0) for c in mz["country"]]) if scales else pl.lit(1.0)
+            mz = mz.with_columns((pl.col("available_mw") * scale).alias("available_mw"),
+                                 (pl.col("capacity_mw") * scale).alias("capacity_mw"))
+            cap = float(mz.group_by("country").agg(pl.col("capacity_mw").first())["capacity_mw"].sum())
+            k = factors.get(zone, {}).get(tech, 1.0)
+            model = dict(mz.group_by("snapshot_utc").agg(pl.col("available_mw").sum() * k).iter_rows())
             hours = sorted(set(model) & set(obs[tech]))
             o = np.array([obs[tech][h] for h in hours])
-            a = np.array([model[h][0] for h in hours])
-            r = v.compare(o, a, float(mz["capacity_mw"][0]))
+            a = np.array([model[h] for h in hours])
+            r = v.compare(o, a, cap)
+            r["factor_applied"] = k
+            if args.fit_out:
+                try:
+                    r["fitted_k"] = fitted.setdefault(zone, {})[tech] = v.energy_factor(o, a)
+                except ValueError as e:   # e.g. no observed offshore output: no factor, recorded
+                    r["fitted_k"] = None
+                    r["no_factor"] = str(e)
             r["model_hours_without_observation"] = len(model) - len(hours)
             res[tech] = r
             rows.append({"zone": zone, "tech": tech, "hours": r["hours"], "model_cap_gw": r["model_capacity_mw"] / 1e3,
@@ -142,7 +184,14 @@ def main(argv=None) -> int:
                          "model_p99_gw": r["model_p99_mw"] / 1e3, "obs_peak_cf": r["observed_peak_cf"],
                          "model_peak_cf": r["model_peak_cf"], "corr": r["correlation"]})
         report["zones"][zone] = {"coverage": cov, "techs": res}
-    out = args.model / f"vre_check-{args.year}.json"
+    tag = (f"-cap{args.capacity_year}" if args.capacity_year else "") + ("-k" if args.factors else "")
+    out = args.model / f"vre_check-{args.year}{tag}.json"
+    if args.fit_out:
+        args.fit_out.write_text(json.dumps({"code_version": v.CODE_VERSION, "fit_year": args.year,
+                                            "capacity_year": args.capacity_year, "model": meta["network_sha256"],
+                                            "profile_overrides": meta["profile_overrides"], "k": fitted},
+                                           indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"factors written to {args.fit_out}")
     out.write_text(json.dumps(report, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
     pl.Config.set_tbl_rows(100); pl.Config.set_tbl_cols(20); pl.Config.set_tbl_width_chars(250)
     pl.Config.set_tbl_formatting("ASCII_MARKDOWN"); pl.Config.set_float_precision(2)

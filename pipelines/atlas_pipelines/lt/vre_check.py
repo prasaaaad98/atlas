@@ -125,3 +125,40 @@ def fetch_requests(cfg: dict, neighbour_zones: dict) -> list[dict]:
                                 "psr": t["psr"], "start": a, "end": b,
                                 "stem": f"{zone}_{year}_w{i}_{t['psr']}_A75_A16"})
     return out
+
+
+def irena_totals(text: str, names: dict[str, str], technology: dict[str, str], year: int) -> dict:
+    """{(country, tech): MW} from the IRENASTAT CSV text (comment lines start with '#'). A configured
+    country/technology absent from the file for `year` is absent from the result (never zero)."""
+    import csv
+    import io
+
+    country_of = {v: k for k, v in names.items()}
+    tech_of = {v: k for k, v in technology.items()}
+    out: dict = {}
+    lines = [ln for ln in text.splitlines() if not ln.startswith("#")]
+    for r in csv.DictReader(io.StringIO("\n".join(lines))):
+        c, t = country_of.get(r["Country/area"]), tech_of.get(r["Technology"])
+        if c is None or t is None or r["Year"] != str(year):
+            continue
+        value = (r.get("Electricity capacity statistics") or "").strip()
+        if value:   # an empty cell is not reported, not zero
+            out[(c, t)] = out.get((c, t), 0.0) + float(value)
+    return out
+
+
+def capacity_scales(model_mw: dict, target_mw: dict) -> tuple[dict, list]:
+    """Per (country, tech) scale = target / model capacity. Returns (scales, refusals): a target
+    with no model capacity to scale (needs a spatial distribution, not a factor) and a model
+    capacity without a target are refused and listed, never guessed."""
+    scales, refused = {}, []
+    for key in sorted(set(model_mw) | set(target_mw)):
+        m, t = model_mw.get(key, 0.0), target_mw.get(key)
+        if t is None:
+            refused.append({"key": list(key), "reason": "no IRENA total", "model_mw": m})
+        elif m <= 0:
+            if t > 0:
+                refused.append({"key": list(key), "reason": "IRENA total but no model capacity", "irena_mw": t})
+        else:
+            scales[key] = t / m
+    return scales, refused

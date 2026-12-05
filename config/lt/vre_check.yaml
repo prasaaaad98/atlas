@@ -34,3 +34,13 @@ zones:
 # Fetch: half-year windows in UTC with one day of margin each side (local days straddle UTC
 # midnight); ENTSO-E serves at most one year per request.
 fetch_windows_per_year: 2
+
+# National capacity totals (ADR-E11): IRENASTAT as configured in powerplantmatching 0.9.1, saved with
+# a receipt by scripts/lt_irena_capacity_fetch.py. Country names exactly as in the file; on-grid and
+# off-grid summed, as powerplantmatching does.
+irena:
+  raw_glob: local_only/lt/raw/irenastat-*/IRENASTAT_capacities_2000-2025.csv
+  technology: {solar: Solar photovoltaic, onwind: Onshore wind energy, offwind: Offshore wind energy}
+  names: {AT: Austria, BE: Belgium, CH: Switzerland, CZ: Czechia, DE: Germany, DK: Denmark, ES: Spain,
+          FI: Finland, FR: France, LU: Luxembourg, NL: Netherlands, 'NO': Norway, PL: Poland,
+          PT: Portugal, SE: Sweden}

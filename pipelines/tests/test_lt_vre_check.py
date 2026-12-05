@@ -150,3 +150,28 @@ def test_fetch_requests_from_the_real_configs():
     assert len({r["stem"] for r in reqs}) == len(reqs)          # one file per request, never overwritten
     with pytest.raises(ValueError):
         v.fetch_requests(cfg, {k: x for k, x in nz.items() if k != "FR"})
+
+
+IRENA_TEXT = """# comment line
+Country/area,Technology,Grid connection,Year,Electricity capacity statistics
+Germany,Solar photovoltaic,OnGrid,2023,100.0
+Germany,Solar photovoltaic,OffGrid,2023,1.0
+Germany,Solar photovoltaic,OnGrid,2024,200.0
+Germany,Onshore wind energy,OnGrid,2023,
+Spain,Total renewable energy,OnGrid,2023,999.0
+"""
+
+
+def test_irena_totals_sum_grid_types_skip_empty_and_other_years():
+    got = v.irena_totals(IRENA_TEXT, {"DE": "Germany", "ES": "Spain"},
+                         {"solar": "Solar photovoltaic", "onwind": "Onshore wind energy"}, 2023)
+    assert got == {("DE", "solar"): 101.0}
+
+
+def test_capacity_scales_refuse_what_a_factor_cannot_express():
+    scales, refused = v.capacity_scales({("DE", "solar"): 50.0, ("NL", "offwind"): 7.0, ("CH", "solar"): 0.0},
+                                        {("DE", "solar"): 75.0, ("NL", "offwind"): 3.5, ("CH", "solar"): 6.0})
+    assert scales == {("DE", "solar"): 1.5, ("NL", "offwind"): 0.5}
+    assert [r["key"] for r in refused] == [["CH", "solar"]]
+    _, refused = v.capacity_scales({("XX", "solar"): 1.0}, {})
+    assert refused[0]["reason"] == "no IRENA total"
