@@ -17,6 +17,19 @@ split:
   select_years: [2024]
   test_years: [2025]          # looked at once, after the selected method is frozen
 
+# Frozen 2026-12-05 by the owner, BEFORE any 2025 benchmark or score exists (ADR-E04/E09/E11).
+# Selected on 2024-vre out of sample (passes +/-15% at 1h/2h/4h: -12.0/-9.4/-4.1%); chosen over
+# scarcity_adder (also passing) for the smaller worst error, higher capture and fewer excess negative
+# hours. The 2025 test scores this method only, once, on the score window below.
+frozen:
+  method: daily_shape_state_adder
+  fit_run: atlas-hist-year-2023-vre
+  test_run: atlas-hist-year-2025-vre
+  zone: DE_LU
+  artefact_sha256: 7d2cb59bb5d3c4abfbde43898b85278cdad8b3bbd48b53cbe41c1837f7d6982e
+  training_pairs_sha256: 7a5674da0259a8dffcb72082818a122dcc4814507393e2f4629b3a68da7430e2
+  selection_evidence_sha256: 9b1074e743f9f7896a496b99784f6333f5a93de71b8230e66ed466ae9af63ad3  # score_2024_out_of_sample.json
+
 # Pre-registered evaluation windows (local dates, inclusive); a year not listed is scored in full.
 # Owner decision 2026-12-04 (ADR-E10 option a), before 2025 is looked at: DE_LU day-ahead is
 # 15-minute from 2025-10-01 and the index computes those days on 15-minute prices, which an hourly
