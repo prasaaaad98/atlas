@@ -64,3 +64,15 @@ candidates:
     surplus_bins: 5
     margin_bins: 10
     min_bin_hours: 50
+
+# Selected 2026-12-05 by the pre-registered rule above (level check run at commit 07123f3):
+# both level candidates pass the 2024 revenue gate (raw -3.7/-1.1/+4.4%, linear -5.6/-3.1/+2.2%);
+# Q4 2025 daily-mean bias raw -7.1, linear -13.9 EUR/MWh (90 days) -> state_adder_raw_level.
+# 2025 Jan-Sep revenue (seen, not independent): -1.2/+2.3/+8.0%. Applied unchanged to E4 scenarios.
+selected:
+  method: state_adder_raw_level
+  fit_run: atlas-hist-year-2023-vre
+  zone: DE_LU
+  artefact_sha256: 0d385902a4169632aa42b733fcea327239dce34221bcaa18f3f275cdfaa69bcb
+  revenue_gate_evidence_sha256: 2a6a859f31d30f960645b074490e623ca33dfd17d5c12d60d428dd698bdd7cc3   # score_2024_out_of_sample.json
+  level_check_evidence_sha256: a3222550f77a994762bf2f7cea0f5d326f6b68094602aed50f8966d1090d9d0b    # level_2025-10-01_2025-12-31.json
