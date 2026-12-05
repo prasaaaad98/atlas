@@ -9,10 +9,10 @@ zone: DE_LU
 cases:
   low_revenue_stress:
     battery_fleet: faster buildout        # magnitude PENDING
-    gas_and_co2: lower thermal cost       # magnitude PENDING (candidate source: Annex IX economic variants)
-    demand: lower                         # magnitude PENDING
+    gas_and_co2: lower thermal cost       # magnitude: TYNDP Low-Economy variant fuel prices (owner 2026-12-05; fetch pending)
+    demand: lower                         # magnitude: Low-Economy variant demand (Annex IX adjustments; fetch pending)
   high_revenue_stress:
     battery_fleet: slower buildout
-    gas_and_co2: higher thermal cost
-    demand: higher
+    gas_and_co2: higher thermal cost      # magnitude: TYNDP High-Economy variant fuel prices
+    demand: higher                        # magnitude: High-Economy variant demand
 held_at_central: [solar, wind, interconnection, thermal retirement, hydro]   # varied separately in E6

@@ -444,3 +444,7 @@ lt-calibrate-score: ## Offline: score candidates on RUN for YEAR (IN_SAMPLE=1 fo
 	$(PY) scripts/lt_calibrate.py score --run $(RUN) --year $(YEAR) $(if $(IN_SAMPLE),--in-sample,) $(if $(FIT_RUN),--fit-run $(FIT_RUN),)
 lt-e4-de-draft: ## Offline: extract Germany (DE00+LUG1) TYNDP 2026 NT inputs with source cells (draft, local_only)
 	$(LT_PY) scripts/lt_e4_de_draft.py
+lt-e4-fetch-head: ## OWNER-RUN, network: sizes of the E4 inputs (config/lt/e4-fetch-request.yaml); downloads nothing
+	$(PY) scripts/lt_e4_fetch.py head
+lt-e4-fetch: ## OWNER-RUN, network: download the E4 inputs with caps and receipts into local_only/lt/raw/e4-<stamp>/
+	$(PY) scripts/lt_e4_fetch.py fetch

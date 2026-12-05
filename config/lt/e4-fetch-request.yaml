@@ -1,0 +1,42 @@
+# E4 input fetch request (OWNER-RUN, network): files the Germany scenarios need beyond the E0 batch.
+# Read by scripts/lt_e4_fetch.py. Owner decision 2026-12-05 ("go with your order and recommendations"):
+# TYNDP demand download approved in principle; this request lists the exact files. Run `head` first
+# (sizes only), then `fetch` with the caps below. One-time internal research fetch: no schedules.
+# Licences: TYNDP 2026 Scenarios, CC BY 4.0 ("TYNDP 2026 Scenarios"); the download page states the
+# same for hourly demand time series. Eurostat: free re-use with attribution (Eurostat copyright
+# notice, CC BY 4.0). Raw files are immutable under local_only/lt/raw/e4-<utc stamp>/.
+version: 1
+allowed_hosts: [2026-data.entsos-tyndp-scenarios.eu, ec.europa.eu]
+max_total_bytes: 3221225472        # 3 GiB for the whole batch (D: had 13.7 GB free on 2026-12-05)
+max_file_bytes: 2147483648         # 2 GiB per file; a file without a stated size is fetched under this cap
+files:
+  # TYNDP 2026 National Trends + model input (https://2026.entsos-tyndp-scenarios.eu/download/)
+  - name: Demand.zip
+    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/national-trends/Demand.zip
+    why: hourly electricity demand per node and target year (central scenario demand; E4 pending item)
+  - name: BTM-behind_the_meter.zip
+    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/national-trends/BTM-behind_the_meter.zip
+    why: prosumer / behind-the-meter fixed load; needed to know what Demand.zip includes (home batteries excluded from the market fleet)
+  - name: Hydro-Inflow.zip
+    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/national-trends/Hydro-Inflow.zip
+    why: hydro inflows per country (pending item "hydro/pumped storage")
+  - name: Line-data.zip
+    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/national-trends/Line-data.zip
+    why: reference grid / interconnector capacities per target year (pending item "interconnectors")
+  # TYNDP 2026 economic variants (low/high stress magnitudes, ADR-E05; Annex IX already on disk)
+  - name: High-Economy.zip
+    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/variants/High-Economy.zip
+    why: high-economy variant demand and fuel prices
+  - name: Low-Economy.zip
+    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/variants/Low-Economy.zip
+    why: low-economy variant demand and fuel prices
+  # Real-EUR conversion (TYNDP real 2024 EUR -> real 2026 EUR): Eurostat HICP, all items. Euro area
+  # (EA20) is the proposed deflator (TYNDP values are pan-European EUR); Germany fetched for comparison.
+  - name: hicp_monthly_index.json
+    url: https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_midx?format=JSON&lang=EN&coicop=CP00&geo=EA20&geo=DE
+    why: monthly HICP index (2026 base = mean of the published 2026 months until the annual average exists)
+  - name: hicp_annual_index.json
+    url: https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_aind?format=JSON&lang=EN&coicop=CP00&geo=EA20&geo=DE
+    why: annual average HICP index (2024 base year of the TYNDP values)
+# Not requested: PECD.zip (TYNDP climate profiles; the scenarios use our own ERA5 cutouts and
+# weather years chosen from 2023-2025, ADR-E05). ClimateYearsSB2026.xlsx is not on the download page.

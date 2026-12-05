@@ -5,24 +5,45 @@
 version: 1
 status: draft
 zone: DE_LU
-nodes: [DE00, LUG1]               # aggregation to DE_LU: OWNER DECISION (sum of both nodes proposed)
+nodes: [DE00, LUG1]               # DE_LU = DE00 + LUG1, summed (owner 2026-12-05; matches the hindcast zone)
 milestones: [2027, 2030, 2035, 2040]
 source:
   scenario: TYNDP 2026 National Trends (June 2026 draft edition)
-  currency_basis: real 2024 EUR      # conversion to real 2026 EUR: versioned artefact, PENDING (ADR-E05)
+  currency_basis: real 2024 EUR      # source basis (methodology workbook T5!B2)
+price_basis: real-2026               # ADR-E05; conversion below
+currency_conversion:                 # owner 2026-12-05: Eurostat HICP all items, euro area (EA20)
+  deflator: eurostat prc_hicp (CP00, EA20); Germany fetched for comparison only
+  from_year: 2024                    # annual average index (prc_hicp_aind)
+  to_year: 2026                      # mean of the published 2026 monthly indices until the annual average
+                                     # exists (Feb 2027); the months used are recorded in the artefact
+  artefact: PENDING (owner-run fetch, config/lt/e4-fetch-request.yaml)
 levers:
   solar_pv_gw:        {from: "PEMMDB <node> Solar: Installed capacities Photovoltaic (GW)"}
   wind_onshore_gw:    {from: "PEMMDB <node> Wind: Onshore wind Total (GW)"}
   wind_offshore_gw:   {from: "PEMMDB <node> Wind: Offshore wind Total (GW)"}
   thermal_mw_by_fuel: {from: "PEMMDB <node> Thermal: Net generating capacity (MW), summed per fuel block"}
-  battery_utility:    {from: "PEMMDB <node> Battery: Battery Utility Scale (MW, MWh)", note: "merchant share PENDING"}
-  battery_residential: {from: "PEMMDB <node> Battery: Battery Residential (MW, MWh)", note: "behind the meter; treatment PENDING"}
+  battery_utility:    {from: "PEMMDB <node> Battery: Battery Utility Scale (MW, MWh)", note: "all modelled as market storage (owner 2026-12-05)"}
+  battery_residential: {from: "PEMMDB <node> Battery: Battery Residential (MW, MWh)", note: "behind the meter: NOT in the market fleet (owner 2026-12-05); its effect stays in the BTM fixed load"}
   fuel_prices:        {from: "Fuel_CO2_Prices NT: Natural Gas, Hard coal, Lignite G2 (EUR/net GJ)"}
   co2_price:          {from: "Fuel_CO2_Prices NT: CO2 price (EUR/t)"}
-  demand:             {from: PENDING, note: "TYNDP demand series are not in the approved batch"}
-  hydro_and_interconnectors: {from: PENDING, note: "not extracted yet"}
+  demand:             {from: "TYNDP 2026 NT+ Demand.zip (+ BTM fixed load)", note: "owner-run fetch, config/lt/e4-fetch-request.yaml"}
+  hydro_and_interconnectors: {from: "TYNDP 2026 NT+ Hydro-Inflow.zip, Line-data.zip", note: "owner-run fetch; extraction after"}
+# Owner 2026-12-05: 2027 has no TYNDP year -> straight-line path per lever from the 2025 hindcast
+# (IRENA 2025 capacities, 2025 fleet) to TYNDP 2030, labelled interpolated on every output.
+year_2027: {method: linear_2025_hindcast_to_2030, label: interpolated}
+# ADR-E05: three weather cases, labelled sensitivities (no P50/P90). The cutouts on disk are the
+# hindcast years; measured at DE00 (smoothed profiles, capacity-independent), 2026-12-06:
+#   2023: onshore CF 0.208 (highest), offshore 0.411, solar 0.148, longest winter lull 4 d  -> "windy"
+#   2024: onshore 0.188, offshore 0.407, solar 0.144 (lowest), longest winter lull 12 d     -> "long winter lull"
+#   2025: onshore 0.165 (lowest), offshore 0.382, solar 0.157 (highest), winter onshore 0.205 -> "low wind, high solar"
+# Relative to each other only (no long-term climatology). 2024 is a leap year: 29 Feb dropped for
+# non-leap scenario years (recorded).
+weather_years:
+  - {year: 2023, label: windy}
+  - {year: 2024, label: long winter lull}
+  - {year: 2025, label: low wind, high solar}
+calibration: {version: lt-cal-3, method: state_adder_raw_level, config: config/lt/calibration-lt-cal-3.yaml}
 pending:
-  - "2027: no TYNDP source year; method (e.g. path from the 2025 hindcast fleet to 2030) is an owner decision"
-  - demand series download (owner approval)
-  - real 2024 -> 2026 EUR conversion
-  - weather years (three, labelled sensitivities; ADR-E05)
+  - "owner-run fetch config/lt/e4-fetch-request.yaml (demand, BTM, hydro, grid, economic variants, HICP)"
+  - "extraction of demand, hydro, grid per node and target year (after the fetch)"
+  - "currency conversion artefact (after the fetch)"
