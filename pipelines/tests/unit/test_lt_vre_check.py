@@ -208,3 +208,18 @@ def test_document_switching_from_60_to_15_minutes_keeps_complete_hours_on_both_s
     # each hour of the window is either kept or counted as partial, never both, never lost
     hours = {a.replace(minute=0, tzinfo=None) for xs in by_res.values() for a in xs}
     assert len(got["onwind"]) + partial["onwind"] == len(hours)
+
+
+def test_factor_rows_cover_every_bus_with_zone_k_or_the_median():
+    k = {"Z1": {"solar": 0.6}, "Z2": {"solar": 0.8, "onwind": 1.2}}
+    rows, src = v.factor_rows(k, {"Z1": ["A1", "A2"], "Z2": ["B1"]},
+                              {"AA": ["A1", "A2"], "BB": ["B1"], "CC": ["C1"]}, ["solar", "onwind"])
+    got = {(b, t): x for b, t, x in rows}
+    assert got[("A1", "solar")] == got[("A2", "solar")] == 0.6
+    assert got[("C1", "solar")] == pytest.approx(0.7) and src["C1"]["solar"] == "median of 2 zones"
+    assert got[("A1", "onwind")] == 1.2                  # median of one zone's onwind k
+    assert len(rows) == 8
+    rows, _ = v.factor_rows(k, {"Z1": ["A1"]}, {"CC": ["C1"]}, ["solar"], accepted={"Z1": {"solar": 0.6}})
+    assert rows == [("C1", "solar", 0.6)]                # median over fitted factors only
+    with pytest.raises(ValueError):
+        v.factor_rows(k, {"Z1": ["A1"], "Z2": ["A1"]}, {"AA": ["A1"]}, ["solar"])

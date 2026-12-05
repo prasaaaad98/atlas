@@ -96,3 +96,37 @@ runs:
     currency: EUR
     zones:
       DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
+
+  # Renewable input correction (ADR-E11, Atlas patch 0009): same model as the baseline runs above plus
+  # smoothed wind power curves and IRENA capacities x 2023-fitted factors. Compared with the baseline of
+  # the same year to measure the renewable change alone. 2025-vre is the one-time E3 test run.
+  atlas-hist-year-2023-vre:
+    pypsa_config: config/lt/pypsa/atlas-hist-year-2023-vre.yaml
+    network: local_only/lt/pypsa-eur/results/atlas-hist-year-2023-vre/networks/solved_2050.nc
+    first_utc: "2023-01-01T00:00:00Z"
+    hours: 8760
+    currency: EUR
+    masked_hours: local_only/lt/demand-supplement/entsoe-demand-gaps-20261203T030728Z/masked_hours.json
+    zones:
+      DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
+      ES: {bus: ES00AC, note: "mainland node; island nodes excluded"}
+      SE3: {bus: SE03AC}
+
+  atlas-hist-year-2024-vre:
+    pypsa_config: config/lt/pypsa/atlas-hist-year-2024-vre.yaml
+    network: local_only/lt/pypsa-eur/results/atlas-hist-year-2024-vre/networks/solved_2050.nc
+    first_utc: "2024-01-01T00:00:00Z"
+    hours: 8784               # leap year
+    currency: EUR
+    zones:
+      DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}
+
+  atlas-hist-year-2025-vre:
+    pypsa_config: config/lt/pypsa/atlas-hist-year-2025-vre.yaml
+    network: local_only/lt/pypsa-eur/results/atlas-hist-year-2025-vre/networks/solved_2050.nc
+    first_utc: "2025-01-01T00:00:00Z"
+    hours: 8760
+    masked_hours: local_only/lt/demand-supplement/entsoe-demand-gaps-y2025-20261204T050351Z/masked_hours.json
+    currency: EUR
+    zones:
+      DE_LU: {bus: DE00AC, note: "Luxembourg is a separate model node (LUG1); the observed DE_LU price is compared with DE00"}

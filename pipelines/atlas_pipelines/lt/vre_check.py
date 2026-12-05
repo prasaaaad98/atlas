@@ -188,3 +188,29 @@ def select_factors(fits: dict, min_observed_peak_cf: float) -> tuple[dict, dict]
             else:
                 decision.setdefault(zone, {})[tech] = "no factor (no accepted zone for this technology)"
     return k, decision
+
+
+def factor_rows(k: dict, zone_buses: dict, buses_by_country: dict, techs, accepted: dict | None = None) -> tuple[list, dict]:
+    """Expand zone factors to every renewable bus: rows (bus, tech, k) and {bus: {tech: source}}.
+    A bus of a compared zone takes that zone's k; any other bus takes the median of the compared
+    zones' k for the technology (the same fallback as an incomplete observed series), taken over
+    `accepted` (the fitted, not fallback, factors) when given. A bus may belong to one zone only."""
+    zone_of = {}
+    for zone, buses in zone_buses.items():
+        for b in buses:
+            if b in zone_of:
+                raise ValueError(f"bus {b} in zones {zone_of[b]} and {zone}")
+            zone_of[b] = zone
+    rows, source = [], {}
+    for tech in techs:
+        ks = [z[tech] for z in (accepted if accepted is not None else k).values() if tech in z]
+        fallback = float(np.median(ks)) if ks else None
+        for b in sorted(b for bs in buses_by_country.values() for b in bs):
+            zone = zone_of.get(b)
+            if zone is not None and tech in k.get(zone, {}):
+                rows.append((b, tech, k[zone][tech]))
+                source.setdefault(b, {})[tech] = zone
+            elif fallback is not None:
+                rows.append((b, tech, fallback))
+                source.setdefault(b, {})[tech] = f"median of {len(ks)} zones"
+    return rows, source

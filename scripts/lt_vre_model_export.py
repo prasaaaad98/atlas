@@ -94,6 +94,10 @@ def main(argv=None) -> int:
         g = n.generators[n.generators.carrier.isin(t["carriers"])]
         for c, mw in g.p_nom_opt.groupby(country_of[g.index]).sum().items():
             country_cap.setdefault(c, {})[tech] = float(mw)
+    # every bus carrying a configured carrier, by country: factor files must cover all of them
+    allc = sum((t["carriers"] for t in cfg["techs"].values()), [])
+    g = n.generators[n.generators.carrier.isin(allc)]
+    vre_buses = {c: sorted(set(b)) for c, b in g.bus.groupby(country_of[g.index])}
     if not np.isfinite(pmax.values).all():
         raise ValueError("non-finite availability")
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -101,6 +105,7 @@ def main(argv=None) -> int:
         "snapshot_utc,zone,country,tech,available_mw,dispatch_mw,capacity_mw\n" + "\n".join(rows) + "\n", encoding="utf-8")
     meta = {"export_version": EXPORT_VERSION, "network": str(args.network), "network_sha256": sha256(args.network),
             "snapshots": len(n.snapshots), "profile_overrides": overrides, "country_capacity_mw": country_cap,
+            "vre_buses_by_country": vre_buses,
             "zones": {k: z["buses"] for k, z in cfg["zones"].items()},
             "techs": {k: t["carriers"] for k, t in cfg["techs"].items()}}
     (args.out_dir / "vre_model.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
