@@ -37,29 +37,63 @@ CODE_VERSION = "lt-irena-fetch-1"
 NEEDED_COLUMNS = {"Country/area", "Technology", "Year", "Electricity capacity statistics"}
 
 
-def fetch(_args) -> int:
+def curl_get(url: str, target: Path) -> tuple[int | None, str, str | None, str]:
+    """Download with the system curl (on Windows: Schannel, which verifies the certificate against
+    the Windows store and fetches a missing intermediate; Python's OpenSSL does neither, first
+    fetch 2026-12-05: CERTIFICATE_VERIFY_FAILED). Certificate checking stays on (no -k)."""
+    import subprocess
+
+    tmp = target.with_suffix(".part")
+    r = subprocess.run(["curl", "-sS", "-L", "--max-time", "300", "-o", str(tmp), "-w", "%{http_code}", url],
+                       capture_output=True, text=True)
+    status = int(r.stdout) if r.stdout.strip().isdigit() and int(r.stdout) > 0 else None
+    if r.returncode != 0 or status is None:
+        tmp.unlink(missing_ok=True)
+        return status, "unknown", "network", f"curl exit {r.returncode}: {r.stderr.strip()}"
+    if status != 200:
+        tmp.unlink(missing_ok=True)
+        return status, "failed_definite", f"http_{status}", ""
+    tmp.replace(target)
+    return status, "succeeded", None, ""
+
+
+def fetch(args) -> int:
     from atlas_pipelines.core.hashing import sha256_bytes
     from atlas_pipelines.core.http import RateLimiter, http_get
     from atlas_pipelines.core.markets import iso_utc
 
     out = RAW_ROOT / f"irenastat-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
     out.mkdir(parents=True, exist_ok=False)
-    res = http_get(URL, {}, limiter=RateLimiter(6), timeout=180.0)
-    meta = {"source": "IRENASTAT via powerplantmatching 0.9.1 config", "url": res.url_redacted,
-            "http_status": res.status, "outcome": res.outcome, "error_class": res.error_class,
-            "detail": res.detail, "fetched_at": iso_utc(datetime.now(timezone.utc)), "code_version": CODE_VERSION}
-    if res.outcome != "unknown":
-        (out / FILE).write_bytes(res.body)
-        meta.update(sha256=sha256_bytes(res.body), bytes=len(res.body))
+    meta = {"source": "IRENASTAT via powerplantmatching 0.9.1 config", "url": URL, "client": args.via,
+            "code_version": CODE_VERSION}
+    if args.via == "curl":
+        status, outcome, error_class, detail = curl_get(URL, out / FILE)
+        meta.update(http_status=status, outcome=outcome, error_class=error_class, detail=detail)
+        if outcome == "succeeded":
+            body = (out / FILE).read_bytes()
+            meta.update(sha256=sha256_bytes(body), bytes=len(body))
+        res_line = f"{status} {outcome} {error_class or ''}"
+    else:
+        res = http_get(URL, {}, limiter=RateLimiter(6), timeout=180.0)
+        meta.update(url=res.url_redacted, http_status=res.status, outcome=res.outcome,
+                    error_class=res.error_class, detail=res.detail)
+        if res.outcome != "unknown":
+            (out / FILE).write_bytes(res.body)
+            meta.update(sha256=sha256_bytes(res.body), bytes=len(res.body))
+        res_line = f"{res.status} {res.outcome} {res.error_class or ''}"
+    meta["fetched_at"] = iso_utc(datetime.now(timezone.utc))
     (out / f"{FILE}.meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"{res.status} {res.outcome} {res.error_class or ''} -> {out}")
-    return 0 if res.outcome == "succeeded" else 1
+    print(f"{res_line} -> {out}")
+    return 0 if meta["outcome"] == "succeeded" else 1
 
 
 def install(args) -> int:
     from atlas_pipelines.core.hashing import sha256_bytes
 
-    raw = args.raw_dir or max((p for p in RAW_ROOT.glob("irenastat-*") if p.is_dir()), key=lambda p: p.name, default=None)
+    # newest download that succeeded (a failed attempt keeps its receipt but is never installed)
+    ok = [p for p in RAW_ROOT.glob("irenastat-*") if (p / f"{FILE}.meta.json").exists()
+          and json.loads((p / f"{FILE}.meta.json").read_text()).get("outcome") == "succeeded"]
+    raw = args.raw_dir or max(ok, key=lambda p: p.name, default=None)
     if raw is None:
         print("no irenastat-* directory; run fetch first")
         return 2
@@ -94,7 +128,9 @@ def install(args) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("fetch")
+    f = sub.add_parser("fetch")
+    f.add_argument("--via", choices=("python", "curl"), default="python",
+                   help="curl: system curl with the OS certificate store (certificate checks stay on)")
     i = sub.add_parser("install")
     i.add_argument("--pm-data-dir", type=Path, required=True)
     i.add_argument("--raw-dir", type=Path)
