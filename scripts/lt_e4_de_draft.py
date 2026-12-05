@@ -37,16 +37,17 @@ def label_row(sheet, col_label: int, label: str, max_row: int = 80):
     return hits[0]
 
 
-def fuel_prices(path):
+def fuel_prices(path, sheet: str = "NT", years=YEARS):
+    """Fuel and CO2 rows of a TYNDP price workbook (NT; the economic variants use HEV / LEV, same layout)."""
     with closing(openpyxl.load_workbook(path, read_only=False, data_only=True)) as book:
-        sh = book["NT"]
-        years = {sh.cell(4, c).value: c for c in range(4, 8)}
+        sh = book[sheet]
+        cols = {sh.cell(4, c).value: c for c in range(4, 8)}
         out = {}
         for label in FUEL_ROWS:
             r = label_row(sh, 3, label, 40)
             unit = "EUR/t" if label == "CO2 price" else "EUR/net GJ"
-            out[label] = {str(y): {"value": number(sh.cell(r, years[y]).value), "unit": unit,
-                                   "cell": f"NT!{openpyxl.utils.get_column_letter(years[y])}{r}"} for y in YEARS}
+            out[label] = {str(y): {"value": number(sh.cell(r, cols[y]).value), "unit": unit,
+                                   "cell": f"{sheet}!{openpyxl.utils.get_column_letter(cols[y])}{r}"} for y in years}
         return out
 
 

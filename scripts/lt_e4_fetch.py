@@ -110,6 +110,37 @@ def settle(res: dict, target: Path, req: dict, used: int) -> dict:
     return out
 
 
+def verified(out_dir: Path, name: str) -> tuple[Path, dict]:
+    """A fetched file and its receipt, only if the receipt says succeeded and the bytes still match.
+
+    Readers (scripts/lt_e4_inputs.py) call this before opening anything, so an edited, truncated or
+    failed download is refused instead of silently extracted. Raises ValueError("integrity ...").
+    """
+    path, meta_path = out_dir / name, out_dir / f"{name}.meta.json"
+    if not path.exists() or not meta_path.exists():
+        raise ValueError(f"integrity: {name} or its receipt is missing in {out_dir}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("outcome") != "succeeded" or meta.get("name") != name:
+        raise ValueError(f"integrity: receipt for {name} is not a succeeded fetch of that file")
+    h = hashlib.sha256()
+    with path.open("rb") as f:                         # streamed: Demand.zip is ~440 MB
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    digest = "sha256:" + h.hexdigest()
+    if digest != meta.get("sha256") or path.stat().st_size != meta.get("bytes"):
+        raise ValueError(f"integrity: {name} does not match its receipt (bytes or SHA-256)")
+    return path, {"name": name, "url": meta["url"], "sha256": digest, "bytes": meta["bytes"],
+                  "fetched_utc": meta["finished_utc"]}
+
+
+def latest_batch(root: Path = RAW_ROOT) -> Path:
+    """Newest e4-<stamp> folder (stamps sort as time)."""
+    dirs = sorted(p for p in root.glob("e4-*") if p.is_dir())
+    if not dirs:
+        raise ValueError(f"no e4-<stamp> fetch folder under {root}")
+    return dirs[-1]
+
+
 def cmd_head(req: dict) -> int:
     sizes = {}
     for f in req["files"]:
