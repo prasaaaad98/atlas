@@ -44,3 +44,11 @@ irena:
   names: {AT: Austria, BE: Belgium, CH: Switzerland, CZ: Czechia, DE: Germany, DK: Denmark, ES: Spain,
           FI: Finland, FR: France, LU: Luxembourg, NL: Netherlands, 'NO': Norway, PL: Poland,
           PT: Portugal, SE: Sweden}
+
+# Factor selection (ADR-E11). An observed series whose highest hour is below min_observed_peak_cf of the
+# national (IRENA) capacity is taken not to cover the whole fleet (2023: NL solar peaked at 2% of
+# 22 GW): no factor is learned from it; the zone gets the median k of the accepted zones of that
+# technology (recorded per zone). Chosen 2026-12-05 from the 2023 fit only, before any 2024 check.
+fit:
+  min_observed_peak_cf: 0.5
+  fallback: median_of_accepted

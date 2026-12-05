@@ -175,3 +175,36 @@ def test_capacity_scales_refuse_what_a_factor_cannot_express():
     assert [r["key"] for r in refused] == [["CH", "solar"]]
     _, refused = v.capacity_scales({("XX", "solar"): 1.0}, {})
     assert refused[0]["reason"] == "no IRENA total"
+
+
+def test_select_factors_screens_partial_observed_series_and_falls_back_to_the_median():
+    fits = {"A": {"solar": {"k": 0.6, "observed_peak_cf": 0.7}, "wind": {"k": None, "observed_peak_cf": 0.0}},
+            "B": {"solar": {"k": 0.8, "observed_peak_cf": 0.6}},
+            "C": {"solar": {"k": 0.7, "observed_peak_cf": 0.9}},
+            "N": {"solar": {"k": 0.02, "observed_peak_cf": 0.02}}}      # partial series: no fit
+    k, decision = v.select_factors(fits, 0.5)
+    assert k["A"]["solar"] == 0.6 and decision["A"]["solar"] == "fitted"
+    assert k["N"]["solar"] == pytest.approx(0.7)                       # median of 0.6, 0.7, 0.8
+    assert decision["N"]["solar"].startswith("median of 3 accepted")
+    assert "wind" not in k.get("A", {})                                # nothing accepted: no factor
+    assert decision["A"]["wind"].startswith("no factor")
+
+
+MIXED = REPO / "local_only/lt/raw/entsoe-vre-20261205T052616Z/FR_2024_w1_B19_A75_A16.xml"
+
+
+@pytest.mark.skipif(not MIXED.exists(), reason="owner-run neighbour fetch not present (local-only)")
+def test_document_switching_from_60_to_15_minutes_keeps_complete_hours_on_both_sides():
+    doc = load.parse_document(MIXED.read_bytes())
+    got, partial = v.hourly_generation(doc, M.raw["entsoe"]["neighbour_zones"]["FR"]["eic"], {"onwind": "B19"})
+    by_res = {}
+    for s in doc.series:
+        for p in s.periods:
+            for _, a, _b, _x in da.expand(p, s.curve_type):
+                by_res.setdefault(p.minutes, []).append(a)
+    assert set(by_res) == {15, 60}
+    first15 = min(by_res[15]).replace(tzinfo=None)
+    assert any(h < first15 for h in got["onwind"]) and any(h >= first15 for h in got["onwind"])
+    # each hour of the window is either kept or counted as partial, never both, never lost
+    hours = {a.replace(minute=0, tzinfo=None) for xs in by_res.values() for a in xs}
+    assert len(got["onwind"]) + partial["onwind"] == len(hours)

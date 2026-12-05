@@ -187,9 +187,16 @@ def main(argv=None) -> int:
     tag = (f"-cap{args.capacity_year}" if args.capacity_year else "") + ("-k" if args.factors else "")
     out = args.model / f"vre_check-{args.year}{tag}.json"
     if args.fit_out:
+        if args.zones:
+            raise SystemExit("--fit-out needs every configured zone (the fallback is a median over zones)")
+        fits = {z: {t: {"k": r.get("fitted_k"), "observed_peak_cf": r.get("observed_peak_cf")}
+                    for t, r in zr.get("techs", {}).items() if "fitted_k" in r}
+                for z, zr in report["zones"].items()}
+        selected, decision = v.select_factors(fits, cfg["fit"]["min_observed_peak_cf"])
         args.fit_out.write_text(json.dumps({"code_version": v.CODE_VERSION, "fit_year": args.year,
                                             "capacity_year": args.capacity_year, "model": meta["network_sha256"],
-                                            "profile_overrides": meta["profile_overrides"], "k": fitted},
+                                            "profile_overrides": meta["profile_overrides"], "fit": cfg["fit"],
+                                            "raw_fits": fitted, "decision": decision, "k": selected},
                                            indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"factors written to {args.fit_out}")
     out.write_text(json.dumps(report, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")

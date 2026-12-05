@@ -50,33 +50,33 @@ def hourly_generation(doc, eic: str, psr_types: dict[str, str]) -> tuple[dict, d
     Only generation series of the zone itself (inBiddingZone = eic, no outBiddingZone; the guide
     marks consumption such as pumping with outBiddingZone). Several series of one type in one
     interval are summed (ENTSO-E may split a type over series); an hour's value is the mean of its
-    sub-intervals and is kept only when all of them are present."""
+    sub-intervals (time-weighted) and is kept only when they cover the whole hour."""
     from atlas_pipelines.sources.entsoe import day_ahead as da
 
     tech_of = {psr: tech for tech, psr in psr_types.items()}
     sums: dict[str, dict] = defaultdict(lambda: defaultdict(float))   # tech -> interval start -> MW
-    res: dict[str, set] = defaultdict(set)
+    mins: dict[str, dict] = defaultdict(dict)                         # tech -> interval start -> minutes
     for s in doc.series:
         tech = tech_of.get(s.psr_type)
         if tech is None or s.in_eic != eic or s.zone_eic is not None:
             continue
         for p in s.periods:
-            res[tech].add(p.minutes)
             # da.expand applies the curve type (A03 lists only changes; the value holds until the
             # next listed position), so an omitted position is a repeat, not a missing value.
             for _, a, _b, value in da.expand(p, s.curve_type):
+                if mins[tech].setdefault(a, p.minutes) != p.minutes:
+                    raise ValueError(f"{tech}: interval {a} published at two resolutions")
                 sums[tech][a] += value
     out, partial = {}, {}
     for tech, series in sums.items():
-        if len(res[tech]) != 1:
-            raise ValueError(f"{tech}: mixed resolutions {sorted(res[tech])} in one document")
-        minutes = res[tech].pop()
-        per_hour = 60 // minutes
+        # Resolution is per period: zones moved from 60 to 15 minutes during 2024 (CZ, FR, PL
+        # documents mix both). An hour is complete when its intervals cover exactly 60 minutes;
+        # its value is the time-weighted mean.
         hours: dict = defaultdict(list)
-        for t, v in series.items():
-            hours[t.replace(minute=0, second=0, microsecond=0, tzinfo=None)].append(v)
-        out[tech] = {h: sum(v) / per_hour for h, v in hours.items() if len(v) == per_hour}
-        partial[tech] = sum(1 for v in hours.values() if len(v) != per_hour)
+        for t, x in series.items():
+            hours[t.replace(minute=0, second=0, microsecond=0, tzinfo=None)].append((x, mins[tech][t]))
+        out[tech] = {h: sum(x * m for x, m in v) / 60 for h, v in hours.items() if sum(m for _, m in v) == 60}
+        partial[tech] = sum(1 for v in hours.values() if sum(m for _, m in v) != 60)
     return out, partial
 
 
@@ -162,3 +162,29 @@ def capacity_scales(model_mw: dict, target_mw: dict) -> tuple[dict, list]:
         else:
             scales[key] = t / m
     return scales, refused
+
+
+def select_factors(fits: dict, min_observed_peak_cf: float) -> tuple[dict, dict]:
+    """fits: {zone: {tech: {"k": float|None, "observed_peak_cf": float|None}}} from the fit year.
+    Returns ({zone: {tech: k}}, {zone: {tech: decision}}). A fit is accepted when its observed peak
+    reaches min_observed_peak_cf of the (national) model capacity; otherwise the zone gets the median
+    k of the accepted zones of that technology. A technology with no accepted zone gets no factor
+    (the zone keeps its availability unchanged, recorded), never an invented one."""
+    accepted: dict[str, list] = {}
+    for zone, techs in fits.items():
+        for tech, f in techs.items():
+            if f.get("k") is not None and (f.get("observed_peak_cf") or 0) >= min_observed_peak_cf:
+                accepted.setdefault(tech, []).append(f["k"])
+    k, decision = {}, {}
+    for zone, techs in fits.items():
+        for tech, f in techs.items():
+            if f.get("k") is not None and (f.get("observed_peak_cf") or 0) >= min_observed_peak_cf:
+                k.setdefault(zone, {})[tech] = f["k"]
+                decision.setdefault(zone, {})[tech] = "fitted"
+            elif accepted.get(tech):
+                k.setdefault(zone, {})[tech] = float(np.median(accepted[tech]))
+                decision.setdefault(zone, {})[tech] = (f"median of {len(accepted[tech])} accepted "
+                                                       f"(observed peak cf {f.get('observed_peak_cf')})")
+            else:
+                decision.setdefault(zone, {})[tech] = "no factor (no accepted zone for this technology)"
+    return k, decision
