@@ -92,6 +92,9 @@ runs:
     network: local_only/lt/pypsa-eur/results/atlas-hist-year-2025/networks/solved_2050.nc
     first_utc: "2025-01-01T00:00:00Z"
     hours: 8760
+    # Hourly days only (ADR-E10 option a): DE_LU day-ahead is 15-minute from 2025-10-01 local =
+    # 2025-09-30 22:00 UTC; the last compared hour starts 21:00 UTC (local 23:00 on Sep 30).
+    compare_last_utc: "2025-09-30T21:00:00Z"
     masked_hours: local_only/lt/demand-supplement/entsoe-demand-gaps-y2025-20261204T050351Z/masked_hours.json
     currency: EUR
     zones:
@@ -126,6 +129,9 @@ runs:
     network: local_only/lt/pypsa-eur/results/atlas-hist-year-2025-vre/networks/solved_2050.nc
     first_utc: "2025-01-01T00:00:00Z"
     hours: 8760
+    # Hourly days only (ADR-E10 option a): DE_LU day-ahead is 15-minute from 2025-10-01 local =
+    # 2025-09-30 22:00 UTC; the last compared hour starts 21:00 UTC (local 23:00 on Sep 30).
+    compare_last_utc: "2025-09-30T21:00:00Z"
     masked_hours: local_only/lt/demand-supplement/entsoe-demand-gaps-y2025-20261204T050351Z/masked_hours.json
     currency: EUR
     zones:

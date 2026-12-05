@@ -249,3 +249,14 @@ def test_every_run_models_exactly_the_hours_the_benchmark_expects():
             hours += not (drop and t.month == 2 and t.day == 29)
             t += timedelta(hours=1)
         assert hours == run["hours"], f"{name}: PyPSA-Eur models {hours} h, benchmark expects {run['hours']}"
+
+
+def test_compare_hours_cuts_2025_at_the_last_hourly_hour_and_refuses_bad_cuts():
+    runs = B.load_runs()
+    for name in ("atlas-hist-year-2025", "atlas-hist-year-2025-vre"):
+        assert B.compare_hours(runs[name]) == 273 * 24 - 2          # Jan 1 00:00 .. Sep 30 21:00 UTC
+    assert B.compare_hours(runs["atlas-hist-year-2024"]) == 8784     # no cut: the full run
+    base = {"first_utc": "2025-01-01T00:00:00Z", "hours": 8760}
+    for bad in ("2025-09-30T21:30:00Z", "2024-12-31T23:00:00Z", "2026-01-01T00:00:00Z"):
+        with pytest.raises(ValueError):
+            B.compare_hours({**base, "compare_last_utc": bad})

@@ -17,7 +17,11 @@ used only if all attempts are byte-identical (otherwise refused: start the contr
 """
 import argparse
 import json
+import os
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,7 +32,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "pipelines"))
 from atlas_pipelines.core.hashing import sha256_file  # noqa: E402
 from atlas_pipelines.core.manifest import read_pointer  # noqa: E402
-from atlas_pipelines.defs.lt_benchmark import TZ, load_runs  # noqa: E402
+from atlas_pipelines.defs.lt_benchmark import TZ, compare_hours, load_runs  # noqa: E402
 from atlas_pipelines.defs.sim_entsoe import representative_specs  # noqa: E402
 from atlas_pipelines.lt import calibrate as cal  # noqa: E402
 from atlas_pipelines.lt import compare  # noqa: E402
@@ -47,10 +51,35 @@ def one_file(layer: str, asset: str, key: str) -> Path:
     files = sorted((LAKE / layer / asset / f"date={key}").glob("attempt=*/part-0.parquet"))
     if not files:
         raise ValueError(f"{layer}.{asset} {key}: no partition (never filled)")
-    if len({sha256_file(f) for f in files}) != 1:
+    if len({sha256_file(f) for f in files}) == 1:
+        return files[0]
+    cur = atlas_current(f"{layer}.{asset}", key)
+    if cur is None:
         raise ValueError(f"{layer}.{asset} {key}: {len(files)} differing attempts; current pointer is in "
-                         "Postgres (start the control plane) ")
-    return files[0]
+                         "Postgres (start the control plane and set ATLAS_URL)")
+    path = LAKE / cur["uri"]
+    if sha256_file(path) != cur["content_hash"]:
+        raise ValueError(f"{asset} {key}: hash mismatch with Atlas's current pointer")
+    return path
+
+
+def atlas_current(asset_key: str, key: str) -> dict | None:
+    """Atlas's current pointer for a partition (read-only GET, the same endpoint workers resolve inputs
+    with), or None when ATLAS_URL is unset or the partition has no current output."""
+    base = os.environ.get("ATLAS_URL")
+    if not base:
+        return None
+    url = f"{base.rstrip('/')}/assets/{urllib.parse.quote(asset_key)}/partitions/{urllib.parse.quote(key)}"
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            out = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise ValueError(f"{asset_key} {key}: Atlas HTTP {e.code}") from None
+    except OSError as e:
+        raise ValueError(f"{asset_key} {key}: Atlas unreachable ({e})") from None
+    return (out or {}).get("current")
 
 
 def days_of(year: int):
@@ -65,7 +94,8 @@ def joined_for(run: dict, slug: str, zone: str, masked: bool = True) -> pl.DataF
     (calibration must see complete days; the mask is then applied before any metric)."""
     first = datetime.fromisoformat(run["first_utc"].replace("Z", "+00:00"))
     model = pl.read_parquet(one_file("silver", f"lt_model_prices__{slug}", first.date().isoformat()))
-    last = first + timedelta(hours=run["hours"] - 1)
+    hours = compare_hours(run)              # 2025: hourly days only (ADR-E10 option a)
+    last = first + timedelta(hours=hours - 1)
     obs_days, d = [], first.date() - timedelta(days=1)          # local days straddle UTC midnight
     while d <= last.date() + timedelta(days=1):
         try:
@@ -75,7 +105,7 @@ def joined_for(run: dict, slug: str, zone: str, masked: bool = True) -> pl.DataF
                 raise
         d += timedelta(days=1)
     observed = pl.concat(obs_days, how="diagonal_relaxed")
-    joined, checks = compare.join_zone(model, observed, zone, run["zones"][zone]["bus"], first, run["hours"])
+    joined, checks = compare.join_zone(model, observed, zone, run["zones"][zone]["bus"], first, hours)
     failed = [c for c in checks if not c.passed]
     if failed:
         raise ValueError(f"join failed: {[(c.check_name, c.metrics) for c in failed]}")
@@ -95,6 +125,27 @@ def with_state(joined: pl.DataFrame, run: dict, slug: str, zone: str) -> pl.Data
     if missing:
         raise ValueError(f"{missing} compared hours have no model state row (re-run the lt-export-2 export)")
     return out
+
+
+def model_frame(run: dict, slug: str, zone: str, state: bool) -> pl.DataFrame:
+    """The zone bus's model prices (and system state) for the run's FULL window, without observed
+    prices. Calibration is applied here, because daily methods need complete UTC days, even where the
+    comparison stops early (compare_last_utc). Every run hour must be present once (never filled)."""
+    first = datetime.fromisoformat(run["first_utc"].replace("Z", "+00:00"))
+    bus = run["zones"][zone]["bus"]
+    m = (pl.read_parquet(one_file("silver", f"lt_model_prices__{slug}", first.date().isoformat()))
+         .filter(pl.col("bus") == bus).select("interval_start_utc", pl.col("price").alias("model"))
+         .sort("interval_start_utc"))
+    expected = [first + timedelta(hours=i) for i in range(run["hours"])]
+    if m["interval_start_utc"].to_list() != expected:
+        raise ValueError(f"model prices at {bus}: {m.height} rows, expected the run's {run['hours']} hours once")
+    if state:
+        st = pl.read_parquet(one_file("silver", f"lt_model_state__{slug}", first.date().isoformat()))
+        st = st.filter(pl.col("bus") == bus).select("interval_start_utc", *cal.STATE_INPUTS)
+        m = m.join(st, on="interval_start_utc", how="left")
+        if m.filter(pl.col("load_mw").is_null()).height:
+            raise ValueError("model hours without a state row (re-run the lt-export-2 export)")
+    return m
 
 
 def mask_of(run: dict) -> set:
@@ -134,15 +185,35 @@ def cmd_fit(args, cfg, runs) -> int:
     return 0
 
 
+def check_frozen(cfg: dict, args, methods: list, art_dir: Path) -> None:
+    """A test year is scored only with the method frozen in config before it was looked at (ADR-E04):
+    that one method, its fit run, test run and zone, and the very artefact file (SHA-256)."""
+    fz = cfg.get("frozen")
+    if not fz:
+        raise ValueError(f"{args.year} is a test year: freeze a method in the config first")
+    want = {"methods": [fz["method"]], "fit_run": fz["fit_run"], "run": fz["test_run"], "zone": fz["zone"]}
+    have = {"methods": methods, "fit_run": args.fit_run or args.run, "run": args.run, "zone": args.zone}
+    if want != have:
+        raise ValueError(f"{args.year} is a test year: frozen {want}, asked {have}")
+    if sha256_file(art_dir / f"{fz['method']}.json").removeprefix("sha256:") != fz["artefact_sha256"]:
+        raise ValueError(f"{args.year} is a test year: artefact differs from the frozen SHA-256")
+
+
 def cmd_score(args, cfg, runs) -> int:
     run = runs[args.run]
+    methods = args.methods or list(cfg["candidates"])
+    art_dir = OUT / cfg["calibration_version"] / (args.fit_run or args.run) / args.zone
+    if args.year in cfg["split"]["test_years"]:
+        check_frozen(cfg, args, methods, art_dir)          # before any test-year data is read
     full = joined_for(run, args.run.replace("-", "_"), args.zone, masked=False)
     full = full.filter(pl.col("interval_start_utc").dt.year() == args.year)
-    methods = args.methods or list(cfg["candidates"])
     if any(m in cal.STATE_METHODS for m in methods):
         full = with_state(full, run, args.run.replace("-", "_"), args.zone)
     joined, _ = compare.apply_mask(full, mask_of(run))     # metrics never see estimated-input hours
-    art_dir = OUT / cfg["calibration_version"] / (args.fit_run or args.run) / args.zone
+    slug_ = args.run.replace("-", "_")
+    needs_state = any(m in cal.STATE_METHODS for m in methods)
+    model_full = model_frame(run, slug_, args.zone, state=needs_state)
+    model_full_state = model_full if needs_state else None
     index = index_for(args.zone, args.year)
     try:
         prev = index_for(args.zone, args.year - 1)
@@ -166,8 +237,9 @@ def cmd_score(args, cfg, runs) -> int:
     for method in methods:
         art = json.loads((art_dir / f"{method}.json").read_text(encoding="utf-8"))
         label = cal.score_label(art, args.year, args.in_sample)
-        c_full = cal.apply(art, full.select("interval_start_utc", "model",
-                                            *(cal.STATE_INPUTS if method in cal.STATE_METHODS else ())))
+        # Applied to the model's full run (complete UTC days), then cut to the compared hours.
+        mf = model_full_state if method in cal.STATE_METHODS else model_full.select("interval_start_utc", "model")
+        c_full = cal.apply(art, mf.filter(pl.col("interval_start_utc").dt.year() == args.year))
         c = c_full.filter(pl.col("interval_start_utc").is_in(joined["interval_start_utc"].implode()))
         if c["interval_start_utc"].to_list() != joined["interval_start_utc"].to_list():
             raise ValueError(f"{method}: calibrated hours do not align with the compared hours")

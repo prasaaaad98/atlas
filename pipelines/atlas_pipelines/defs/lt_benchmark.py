@@ -54,7 +54,29 @@ def load_runs(path: Path | None = None) -> dict:
     raw = yaml.safe_load((path or REPO_ROOT / "config/lt/benchmark.yaml").read_text(encoding="utf-8"))
     if raw.get("version") != 1:
         raise ValueError("config/lt/benchmark.yaml: version 1 required")
+    for run, cfg in raw["runs"].items():
+        try:
+            compare_hours(cfg)                  # a bad cut fails at load, not inside a task
+        except ValueError as e:
+            raise ValueError(f"config/lt/benchmark.yaml run {run}: {e}") from None
     return raw["runs"]
+
+
+def compare_hours(cfg: dict) -> int:
+    """UTC hours from first_utc that are compared with observed prices.
+
+    The full run unless `compare_last_utc` is set (last compared hour's start, inclusive). Why: DE_LU
+    day-ahead is 15-minute from 2025-10-01 local (2025-09-30 22:00 UTC); an hourly model is compared on
+    the hourly days only (ADR-E10 option a, pre-registered 2026-12-04). The model must still cover its
+    full run; only the comparison stops early. A cut off the hour or outside the run is a config error."""
+    if not cfg.get("compare_last_utc"):
+        return cfg["hours"]
+    first = datetime.fromisoformat(cfg["first_utc"].replace("Z", "+00:00"))
+    last = datetime.fromisoformat(cfg["compare_last_utc"].replace("Z", "+00:00"))
+    n, rem = divmod((last - first).total_seconds(), 3600)
+    if rem or not 0 <= n < cfg["hours"]:
+        raise ValueError(f"compare_last_utc {cfg['compare_last_utc']} must be on the hour inside the run")
+    return int(n) + 1
 
 
 def pypsa_python() -> Path:
@@ -157,7 +179,8 @@ def compare_task(run: str, cfg: dict) -> TaskDef:
 
     def run_fn(ctx):
         first = datetime.fromisoformat(cfg["first_utc"].replace("Z", "+00:00"))
-        last = first + timedelta(hours=cfg["hours"] - 1)
+        hours = compare_hours(cfg)
+        last = first + timedelta(hours=hours - 1)
         try:
             model, model_hash = read(ctx, f"silver.lt_model_prices__{s}", ctx.partition_key)
             hourly, daily, checks, ids = [], [], [], [model_hash]
@@ -176,7 +199,7 @@ def compare_task(run: str, cfg: dict) -> TaskDef:
                     frames.append(df)
                     ids.append(h)
                     day += timedelta(days=1)
-                joined, cks = compare.join_zone(model, pl.concat(frames), zone, z["bus"], first, cfg["hours"])
+                joined, cks = compare.join_zone(model, pl.concat(frames), zone, z["bus"], first, hours)
                 checks += cks
                 if joined.is_empty():
                     continue

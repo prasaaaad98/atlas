@@ -21,9 +21,10 @@ LAKE = REPO / "lake"
 FIRST = datetime(2023, 1, 16, tzinfo=timezone.utc)
 
 
-def observed(zone: str, first: date, days: int) -> pl.DataFrame:
+def observed(zone: str, first: date, days: int, any_attempt: bool = False) -> pl.DataFrame:
     # Atlas-run lakes keep current pointers in Postgres; unit tests never call Atlas, so use a
     # file pointer when one exists, else the partition's single attempt (ambiguity -> skip).
+    # any_attempt: a test of join plumbing may take the first of several real stored attempts.
     frames = []
     asset = f"silver.power_prices__entsoe_{zone.lower()}"
     for i in range(days):
@@ -34,7 +35,7 @@ def observed(zone: str, first: date, days: int) -> pl.DataFrame:
             assert sha256_file(path) == p["content_hash"]
         else:
             files = sorted((LAKE / "silver" / asset.split(".", 1)[1] / f"date={key}").glob("attempt=*/part-0.parquet"))
-            if len(files) != 1:
+            if not files or (len(files) > 1 and not any_attempt):
                 pytest.skip("real ENTSO-E prices are local-only (absent or ambiguous partition)")
             path = files[0]
         frames.append(pl.read_parquet(path))
@@ -130,3 +131,18 @@ def test_daily_checks_are_aggregated_over_days_not_one_per_day(de):
     assert len(names) == len(set(names)) and len(names) < 30
     assert all(c.metrics["days_checked"] == len(days) for c in checks)
     assert all(c.passed == (c.metrics["results_failed"] == 0) for c in checks)
+
+
+def test_2025_compare_stops_at_the_last_hourly_hour_and_never_takes_15_minute_prices():
+    # Real DE_LU prices: hourly through local 2025-09-30, 15-minute from 2025-10-01 (22:00 UTC on 09-30).
+    # The model side is the hourly observed prices relabelled (plumbing only, no model claim).
+    obs = observed("DE_LU", date(2025, 9, 29), 4, any_attempt=True)
+    first = datetime(2025, 9, 29, 0, tzinfo=timezone.utc)
+    hourly = obs.filter(pl.col("interval_minutes") == 60)
+    assert obs.filter(pl.col("interval_minutes") == 15)["interval_start_utc"].min() == datetime(2025, 9, 30, 22, tzinfo=timezone.utc)
+    joined, checks = C.join_zone(as_model(hourly, "DE00"), obs, "DE_LU", "DE00", first, 46)   # ..09-30 21:00 UTC
+    assert all(c.passed for c in checks)
+    assert date(2025, 9, 30) in C.complete_days(joined, "Europe/Brussels")
+    # One hour further reaches the 15-minute prices: refused, never averaged into hours.
+    _, checks = C.join_zone(as_model(hourly, "DE00"), obs, "DE_LU", "DE00", first, 47)
+    assert not {c.check_name: c.passed for c in checks}["observed_hours_complete"]
