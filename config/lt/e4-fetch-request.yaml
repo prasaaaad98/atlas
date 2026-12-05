@@ -14,8 +14,9 @@ files:
   - name: Demand.zip
     url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/national-trends/Demand.zip
     why: hourly electricity demand per node and target year (central scenario demand; E4 pending item)
+  # URL corrected 2026-12-06: the national-trends/ path gave 404; the download page links input/model-input/.
   - name: BTM-behind_the_meter.zip
-    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/national-trends/BTM-behind_the_meter.zip
+    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/BTM-behind_the_meter.zip
     why: prosumer / behind-the-meter fixed load; needed to know what Demand.zip includes (home batteries excluded from the market fleet)
   - name: Hydro-Inflow.zip
     url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/national-trends/Hydro-Inflow.zip
