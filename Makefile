@@ -450,5 +450,9 @@ lt-e4-fetch: ## OWNER-RUN, network: download the E4 inputs with caps and receipt
 	$(PY) scripts/lt_e4_fetch.py fetch
 lt-e4-fetch-readme: ## OWNER-RUN, network: the TYNDP model-input README (config/lt/e4-fetch-request-readme.yaml)
 	$(PY) scripts/lt_e4_fetch.py fetch --request config/lt/e4-fetch-request-readme.yaml
-lt-e4-inputs: ## Offline: Germany E4 inputs (demand, hydro, grid, BTM, variant prices, HICP) from the E4 fetch, with source cells
+lt-e4-fetch-kpi-head: ## OWNER-RUN, network: size of the TYNDP NT+ KPI dashboard; downloads nothing
+	$(PY) scripts/lt_e4_fetch.py head --request config/lt/e4-fetch-request-kpi.yaml
+lt-e4-fetch-kpi: ## OWNER-RUN, network: the TYNDP NT+ KPI dashboard (config/lt/e4-fetch-request-kpi.yaml)
+	$(PY) scripts/lt_e4_fetch.py fetch --request config/lt/e4-fetch-request-kpi.yaml
+lt-e4-inputs: ## Offline: E4 inputs for every modelled country (demand, fleet, hydro, grid, BTM, variant prices, HICP) with source cells (~5 min)
 	$(LT_PY) -X utf8 scripts/lt_e4_inputs.py

@@ -1,0 +1,13 @@
+# E4 follow-up fetch (OWNER-RUN, network): TYNDP 2026 NT+ KPI dashboard (model results). Owner decision
+# 2026-12-06 ("go with all three recommendations"): one file to check (a) whether the Demand.zip series
+# already include grid losses and (b) how large the flexible loads left out of the fixed demand are
+# (flexible EV charging, hybrid heat pumps, electrolysers). Writes its own new folder
+# local_only/lt/raw/e4-<utc stamp>/. Licence: TYNDP 2026 Scenarios, CC BY 4.0 ("TYNDP 2026 Scenarios").
+version: 1
+allowed_hosts: [2026-data.entsos-tyndp-scenarios.eu]
+max_total_bytes: 524288000         # 500 MiB (size not listed on the download page; run head first)
+max_file_bytes: 524288000
+files:
+  - name: NT+_KPI_Dashboard.xlsx
+    url: https://2026-data.entsos-tyndp-scenarios.eu/output/model-results/kpi-dashboards/NT+_KPI_Dashboard.xlsx
+    why: annual demand and flexible-load results per country to check the fixed-demand total (losses, flexible loads)

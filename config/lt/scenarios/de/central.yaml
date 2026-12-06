@@ -6,6 +6,10 @@ version: 1
 status: draft
 zone: DE_LU
 nodes: [DE00, LUG1]               # DE_LU = DE00 + LUG1, summed (owner 2026-12-05; matches the hindcast zone)
+# Neighbours (owner 2026-12-06): TYNDP inputs for every country of the hindcast config, aggregated per
+# zone (country; DE+LU = DE_LU), split onto model buses by the hindcast's own shares. Excluded nodes and
+# reasons: lt_e4_inputs.EXCLUDED_NODES (LUF1, FR15, LU00). Offshore wind nodes (*_OFF) count to their country.
+model_countries: from config/lt/pypsa/atlas-hist-year-2023-vre.yaml
 storage_nodes: [LUV1]             # Vianden closed-loop pumped storage, sells into DE_LU (owner 2026-12-06);
                                   # PEMMDB LUV1 Hydro sheet. LUF1 is not included (no capacity in 2030).
 milestones: [2027, 2030, 2035, 2040]
@@ -32,8 +36,8 @@ levers:
   demand:             {from: "Demand.zip Demand/<year>/: ELECTRICITY_MARKET, ELECTRICITY_PROSUMER, EV_FIXED_LOAD_PROFILES_* , ELECTRICITY_PROSUMER_BEHIND_THE_METER_FIXED_LOAD (DE00, LUG1 sheets)",
                        method: "TYNDP annual energy per component and target year; hourly shape from the weather year's own DE_LU load (owner 2026-12-06), so demand, wind and solar share one weather year",
                        components: "market + prosumer + fixed EV (street, prosumer) + BTM fixed load, DE00 + LUG1 (TYNDP README 2026-12-06; T38: BTM load = home-battery dispatch). Variants lack the BTM file: taken from central (README 6)",
-                       excluded: "flexible EV charging, hybrid heat pumps, electrolysers (solved inside TYNDP's model, not fixed loads)",
-                       losses: "OPEN: T39 gives DE00 losses of 7.12% (2030) of net demand; whether the series already include them is not stated. Totals with and without are both extracted"}
+                       excluded: "flexible EV charging, hybrid heat pumps, electrolysers (solved inside TYNDP's model). Owner 2026-12-06: left out of the first runs, KNOWN LIMITATION (they absorb surplus hours, so battery revenue tends to be overstated); sized from the NT+ KPI dashboard (make lt-e4-fetch-kpi)",
+                       losses: "owner 2026-12-06: IN. Added per node from T39 (DE00 7.12% in 2030); zones without a T39 row (NO: not ETM-derived per the T39 caption) use their series as given. Checked against the KPI dashboard when fetched"}
   hydro:              {from: "Hydro-Inflow.zip: DE00 HRR (daily), HRI/HOL (weekly); LUG1 HRR", note: "LU00 files are identical to LUG1 for every year: LUG1 only, never both"}
   hydro_capacity:     {from: "PEMMDB <node> Hydro: run of river, reservoir, open/closed-loop pumped storage (MW, GWh); nodes DE00, LUG1, LUV1"}
   interconnectors:    {from: "Line-data.zip ReferenceGrid_Electricity.xlsx Year_<year>: Summary Direction 1/2 (MW)", note: "DE00-LUG1 is internal to DE_LU and dropped when summing"}
@@ -64,8 +68,7 @@ calibration: {version: lt-cal-3, method: state_adder_raw_level, config: config/l
 # Report. Fixed demand 2030 (DE00+LUG1, 3 TYNDP climate columns): 631-641 TWh net, 675-686 TWh with T39
 # losses (2024 actual DE_LU load was about 470 TWh: TYNDP assumes strong electrification).
 pending:
-  - "owner decision: grid losses in or out of the demand total (7% of demand)"
-  - "owner decision: flexible EV / heat-pump / electrolyser demand (left out, or added as fixed load)"
-  - "neighbour countries: TYNDP 2030 inputs for every modelled country, not only DE_LU (PHASE_E_PLAN 3: rest of Europe at bidding-zone or country level)"
+  - "owner-run: make lt-e4-fetch-kpi-head, then make lt-e4-fetch-kpi (losses and flexible-load check)"
   - "merchant share of utility-scale batteries (all market storage until decided)"
+  - "scenario config builder: TYNDP zone values onto the PyPSA-Eur network (demand scaling, fleet, hydro, NTCs)"
   - "scenario PyPSA configs (2027/2030/2035/2040 x weather years), first: central 2030, 2023 weather"
