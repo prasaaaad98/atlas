@@ -1,20 +1,23 @@
-"""Extract Germany's (DE00 + LUG1) E4 scenario inputs from the owner-run E4 fetch, offline.
+"""Extract E4 scenario inputs for every modelled country from the owner-run E4 fetch, offline.
 
-Why: the E4 scenarios need demand, hydro, interconnector, behind-the-meter, economic-variant fuel/CO2
-and currency inputs that the E0 batch did not hold (config/lt/e4-fetch-request.yaml). ADR-E05: no
-invented scenario values, so every number here carries its archive member and sheet/cell (or CSV
-column) and every file is checked against its fetch receipt before it is opened.
+Why: the E4 scenarios need demand, fleet, hydro, interconnector, behind-the-meter, economic-variant
+fuel/CO2 and currency inputs per target year. The model covers DE_LU and its neighbours (the countries
+of the hindcast config) so cross-border flows are realistic (PHASE_E_PLAN 3; owner 2026-12-06: TYNDP
+inputs for every modelled country, not only DE_LU). ADR-E05: no invented scenario values, so every
+number carries its archive member and sheet/cell (or CSV column), and every file is checked against
+its fetch receipt before it is opened.
 
-What it does NOT decide (recorded as findings for the owner, not resolved silently):
-  - which demand components add up to the modelled load (each component is reported separately);
-  - how TYNDP's projected climate years map onto our historical weather years;
-  - a currency factor for a year the HICP file does not cover (reported as unavailable; the owner
-    chose real 2025 EUR on 2026-12-06 because the fetch ends at 2025-12).
+Aggregation: TYNDP nodes are summed per zone. Zone = country, except DE and LU which form DE_LU
+(DE00 + LUG1 demand, LUV1 Vianden storage; owner 2026-12-05/06). Within-country splits onto model
+buses are NOT made here (the scenario config builder uses the hindcast's own bus shares). Excluded
+nodes are listed with the reason.
+Rules (owner 2026-12-06): fixed demand = market + prosumer + fixed EV + BTM load; grid losses (T39)
+added; flexible EV charging, hybrid heat pumps and electrolysers left out (known limitation); grid
+connected wind/solar = TYNDP "Total" minus "dedicated" (off-grid, feeds electrolysers only).
 
-Caller: `make lt-e4-inputs` (isolated PyPSA env: openpyxl is pinned there). The pure helpers
-(hicp_*, hydro_csv_stats, column_stats) are imported by pipelines/tests/unit/test_lt_e4_inputs.py.
-Output: local_only/lt/scenario-drafts/e4-de-inputs-<date>.json (research draft, ready: false).
-Attribution: "TYNDP 2026 Scenarios" (CC BY 4.0); Eurostat HICP (prc_hicp_aind / prc_hicp_midx).
+Caller: `make lt-e4-inputs` (isolated PyPSA env: openpyxl, pyyaml). Pure helpers are imported by
+pipelines/tests/unit/test_lt_e4_inputs.py. Output: local_only/lt/scenario-drafts/e4-inputs-<date>.json
+(research draft, ready: false). Attribution: "TYNDP 2026 Scenarios" (CC BY 4.0); Eurostat HICP.
 """
 import argparse
 import csv
@@ -26,14 +29,21 @@ from datetime import date
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+import yaml
+
 from lt_e4_fetch import latest_batch, verified
 
 REPO = Path(__file__).resolve().parents[1]
-CODE_VERSION = "lt-e4-inputs-1"
-NODES = ("DE00", "LUG1")                       # DE_LU = DE00 + LUG1 (owner 2026-12-05)
+CODE_VERSION = "lt-e4-inputs-2"
+COUNTRIES_FROM = REPO / "config/lt/pypsa/atlas-hist-year-2023-vre.yaml"   # the hindcast's country set
+ZONE_OF = {"DE": "DE_LU", "LU": "DE_LU"}                                    # other countries: zone = country
 STORAGE_NODES = ("LUV1",)                      # Vianden pumped storage, inside DE_LU (owner 2026-12-06)
+EXCLUDED_NODES = {
+    "LUF1": "no demand sheet; PEMMDB capacities are zero; not part of the DE_LU decision (owner 2026-12-06)",
+    "FR15": "no demand sheet in Demand.zip; not on the FR mainland node; meaning not stated in the files",
+    "LU00": "hydro inflow files identical to LUG1 for every year (checked); LUG1 only, never both",
+}
 PEMMDB_YEARS = (2030, 2035, 2040, 2050)
-HYDRO_NODES = ("DE00", "LUG1", "LU00")         # LU00 read only to check it against LUG1
 CENTRAL_YEARS = (2030, 2035, 2040, 2050)       # target years in Demand.zip / Line-data / BTM
 VARIANT_YEARS = (2035, 2040)                   # the economic variants ship demand for these only
 PRICE_YEARS = (2030, 2035, 2040, 2050)
@@ -41,11 +51,24 @@ PRICE_YEARS = (2030, 2035, 2040, 2050)
 # synthetic-fuel files are other carriers and are not read here.
 DEMAND_PARTS = ("ELECTRICITY_MARKET", "ELECTRICITY_PROSUMER", "EV_FIXED_LOAD_PROFILES_ELECTRICITY_MARKET",
                 "EV_FIXED_LOAD_PROFILES_ELECTRICITY_PROSUMER", "ELECTRICITY_PROSUMER_BEHIND_THE_METER_FIXED_LOAD")
+NET_PARTS = ("ELECTRICITY_PROSUMER_BEHIND_THE_METER_FIXED_LOAD",)   # net loads: may be negative in an hour
 GRID_HEAD = ("Border", "TY2026_2025TY Direct NTC (MW)", "TY2026_2025TY Indirect NTC (MW)",
              "Summary Direction 1", "Summary Direction 2")
+METHODOLOGY = "TYNDP_2026_Scenario_Methodology_DataTables.xlsx"
 HICP_FROM = 2024                               # TYNDP values are real 2024 EUR (methodology T5!B2)
 HICP_WANTED = 2025                             # owner 2026-12-06: real 2025 EUR (no 2026 HICP in the fetch)
 HICP_GEO = "EA20"                              # owner 2026-12-05: euro-area deflator; DE for comparison
+
+
+def countries(path: Path = COUNTRIES_FROM) -> list[str]:
+    return [str(c) for c in yaml.safe_load(path.read_text(encoding="utf-8"))["countries"]]
+
+
+def zone_of(node: str, model: list[str]) -> str | None:
+    """Zone of a TYNDP node (e.g. DKW1 -> DK, LUG1 -> DE_LU); None if outside the model or excluded."""
+    if node in EXCLUDED_NODES or node[:2] not in model:
+        return None
+    return ZONE_OF.get(node[:2], node[:2])
 
 
 # ---------- pure helpers (stdlib only; unit-tested on the real files) ----------
@@ -104,6 +127,12 @@ def hydro_csv_stats(text: str) -> dict:
     """
     rows = list(csv.reader(io.StringIO(text)))
     head, body = rows[0], [r for r in rows[1:] if r]
+    width = len(head)
+    while width > 1 and head[width - 1] == "":            # trailing blank columns (e.g. PT00 HPI files)...
+        width -= 1
+    if any(c.strip() for r in body for c in r[width:]):   # ...are dropped only if every cell in them is blank
+        raise ValueError("hydro CSV: values under a blank header")
+    head, body = head[:width], [r[:width] for r in body]
     if head[0] not in ("DAY", "WEEK") or not all(h.startswith("WS") for h in head[1:]):
         raise ValueError(f"unexpected hydro header {head[:3]}")
     if [int(r[0]) for r in body] != list(range(1, len(body) + 1)):
@@ -136,7 +165,8 @@ def column_stats(rows, first_col: int = 3, allow_negative: bool = False) -> dict
                 if j in acc:
                     raise ValueError(f"column {j}: gap at data row {n}")
                 continue
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)                     or (v < 0 and not allow_negative):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) \
+                    or (v < 0 and not allow_negative):
                 raise ValueError(f"column {j}: invalid value {v!r} at data row {n}")
             if j not in acc:
                 if n != 1:
@@ -149,63 +179,72 @@ def column_stats(rows, first_col: int = 3, allow_negative: bool = False) -> dict
     return {"hours": n, "columns": {j: {"sum": sum(v), "min": min(v), "max": max(v)} for j, v in acc.items()}}
 
 
-# Fixed electricity demand = these four components summed over DE00 + LUG1 (README 2026-12-06: "electricity
-# demand ... e-market and prosumer", "fixed passenger EV charging ... street (e-market) and prosumer",
-# "fixed load ... behind-the-meter"; T38: the BTM load is the home-battery dispatch). Not included because
-# TYNDP solves them inside its own model: flexible EV charging, hybrid heat pumps, electrolysers.
-FIXED_PARTS = DEMAND_PARTS
-METHODOLOGY = "TYNDP_2026_Scenario_Methodology_DataTables.xlsx"
+# ---------- demand totals and losses ----------
 
+def demand_totals(dem: dict, zones: dict[str, str], losses: dict | None = None, reference: dict | None = None) -> dict:
+    """Per zone, target year and climate column: fixed demand (sum of DEMAND_PARTS over the zone's nodes).
 
-def demand_totals(dem: dict, losses: dict | None = None, reference: dict | None = None) -> dict:
-    """Per target year and climate column: fixed demand (sum of FIXED_PARTS over NODES), annual units.
-
-    Climate columns must be the same set in every part and node (else error: no mixing of weather
-    scenarios). An absent part/sheet contributes nothing and is listed. With `losses` (node -> year ->
-    fraction of net demand, T39) a second total adds them per node. With `reference` (the central
-    demand), a part absent from `dem` is taken from it for the same year and climate columns: README 6,
-    "for all other data categories, the National Trends + dataset should be considered as the reference".
+    `zones` maps demand node -> zone. Climate columns must be the same set in every part and node of a
+    zone (else error: no mixing of weather scenarios). An absent part or sheet contributes nothing and is
+    listed. With `losses` (node -> year -> {"value"}, T39) a second total adds them per node; a node
+    without a T39 row makes that zone's with_losses None (listed, not guessed). With `reference` (the
+    central demand) a part absent from `dem` is taken from it (README 6: NT+ is the reference).
     """
-    out = {}
+    out: dict = {}
     for y, parts in dem.items():
-        cols, totals, absent = None, {}, []
-        for part in FIXED_PARTS:
+        acc: dict = {}
+        for part in DEMAND_PARTS:
             f = parts.get(part, {"absent": True})
+            borrowed = False
             if f.get("absent") and reference is not None and not reference.get(y, {}).get(part, {"absent": True}).get("absent"):
-                f = reference[y][part]
-                absent.append(f"{part} (taken from central)")
-            elif f.get("absent"):
-                absent.append(part)
-                continue
-            for node in NODES:
-                nd = f["nodes"][node]
+                f, borrowed = reference[y][part], True
+            for node, zone in zones.items():
+                z = acc.setdefault(zone, {"cols": None, "totals": {}, "absent": [], "no_t39": set()})
+                if f.get("absent"):
+                    if part not in z["absent"]:
+                        z["absent"].append(part)
+                    continue
+                if borrowed and f"{part} (taken from central)" not in z["absent"]:
+                    z["absent"].append(f"{part} (taken from central)")
+                nd = f["nodes"].get(node, {"absent": True})
                 if nd.get("absent"):
-                    absent.append(f"{part}/{node}")
+                    z["absent"].append(f"{part}/{node}")
                     continue
                 these = set(nd["climate_columns"])
-                if cols is None:
-                    cols = these
-                elif these != cols:
-                    raise ValueError(f"{y} {part}/{node}: climate columns {sorted(these)} differ from {sorted(cols)}")
+                if z["cols"] is None:
+                    z["cols"] = these
+                elif these != z["cols"]:
+                    raise ValueError(f"{zone} {y} {part}/{node}: climate columns {sorted(these)} differ from {sorted(z['cols'])}")
                 for c, v in nd["climate_columns"].items():
-                    t = totals.setdefault(c, {"net": 0.0, "with_losses": 0.0, "by_node": {n: 0.0 for n in NODES}})
+                    t = z["totals"].setdefault(c, {"net": 0.0, "by_node": {}})
                     t["net"] += v["sum"]
-                    t["by_node"][node] += v["sum"]
-        for c, t in totals.items():
-            if losses is not None:
-                t["with_losses"] = sum(t["by_node"][n] * (1 + losses[n][y]["value"]) for n in NODES)
-            else:
-                del t["with_losses"]
-        out[y] = {"climate_columns": totals, "absent": absent}
+                    t["by_node"][node] = t["by_node"].get(node, 0.0) + v["sum"]
+        for zone, z in acc.items():
+            for c, t in z["totals"].items():
+                if losses is None:
+                    continue
+                missing = [n for n in t["by_node"] if n not in losses]
+                z["no_t39"].update(missing)
+                t["with_losses"] = None if missing else sum(v * (1 + losses[n][y]["value"]) for n, v in t["by_node"].items())
+                # Selected total (owner 2026-12-06: losses in). T39 covers only "countries where demand data is
+                # derived from the ETM" (its caption); a zone with no T39 row uses its series as given.
+                if not missing:
+                    t["selected"], t["selected_basis"] = t["with_losses"], "net + T39 losses"
+                elif len(missing) == len(t["by_node"]):
+                    t["selected"], t["selected_basis"] = t["net"], "as given (no T39 row: not ETM-derived per T39 caption)"
+                else:
+                    raise ValueError(f"{zone} {y}: T39 rows for some nodes only ({missing} missing)")
+            out.setdefault(zone, {})[y] = {"climate_columns": z["totals"], "absent": z["absent"],
+                                           "nodes_without_t39": sorted(z["no_t39"])}
     return out
 
 
-def loss_factors(path: Path) -> dict:
-    """T39 transmission+distribution loss shares (fraction of net demand) for NODES, by label."""
+def loss_factors(path: Path, nodes: list[str]) -> dict:
+    """T39 transmission+distribution loss shares (fraction of net demand) for the nodes that have a row."""
     import openpyxl
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
-        rows = list(wb["T39"].iter_rows(min_row=1, max_row=80, max_col=6, values_only=True))
+        rows = list(wb["T39"].iter_rows(min_row=1, max_row=120, max_col=6, values_only=True))
     finally:
         wb.close()
     heads = [i for i, r in enumerate(rows) if r[1] == "Year"]          # labels sit in column B
@@ -214,48 +253,16 @@ def loss_factors(path: Path) -> dict:
         raise ValueError("T39: Year/Unit header rows not found in column B")
     years = {str(v): j for j, v in enumerate(rows[heads[0]]) if isinstance(v, int)}
     out = {}
-    for node in NODES:
+    for node in nodes:
         hit = [i for i, r in enumerate(rows) if r[1] == node]
-        if len(hit) != 1:
+        if len(hit) > 1:
             raise ValueError(f"T39: node {node} found {len(hit)} times")
-        out[node] = {y: {"value": rows[hit[0]][j], "cell": f"T39!{_col(j + 1)}{hit[0] + 1}"} for y, j in years.items()}
+        if hit:
+            out[node] = {y: {"value": rows[hit[0]][j], "cell": f"T39!{_col(j + 1)}{hit[0] + 1}"} for y, j in years.items()}
     return out
 
 
 # ---------- workbook readers (openpyxl, isolated env) ----------
-
-def pemmdb_hydro(z: ZipFile, node: str, year: int) -> dict:
-    """Hydro sheet of one PEMMDB node workbook: every labelled capacity row (column A label, B value).
-
-    Read by label, never by position; rows stop at the first hourly block ("Date"). Empty sheets give {}.
-    """
-    member = f"PEMMDB_2.X/{year}/PEMMDB_{node}_NationalTrends_{year}.xlsx"
-    wb = _book(z.read(member))
-    try:
-        ws = wb["Hydro"]
-        rows = list(ws.iter_rows(min_row=1, max_row=80, max_col=2, values_only=True))
-        tags = [r[1] for r in rows[:10] if r[0] == "Market Node:"]
-        if tags != [node]:
-            raise ValueError(f"{member} Hydro: market node label gives {tags!r}, not [{node!r}]")
-        out = {}
-        for i, (a, b) in enumerate(rows[1:], start=2):
-            if a == "Date":
-                break
-            if isinstance(a, str) and a.strip() and isinstance(b, (int, float)) and not isinstance(b, bool):
-                label = " ".join(a.split())
-                if label in out:
-                    raise ValueError(f"{member} Hydro: label {label!r} twice")
-                if not math.isfinite(b) or b < 0:
-                    raise ValueError(f"{member} Hydro: {label!r} = {b!r}")
-                out[label] = {"value": b, "cell": f"Hydro!B{i}"}
-        return {"member": member, "rows": out}
-    finally:
-        wb.close()
-
-
-def hydro_capacity(path: Path) -> dict:
-    with ZipFile(path) as z:
-        return {node: {str(y): pemmdb_hydro(z, node, y) for y in PEMMDB_YEARS} for node in (*NODES, *STORAGE_NODES)}
 
 def _book(data: bytes):
     import openpyxl
@@ -267,18 +274,134 @@ def _col(j: int) -> str:
     return get_column_letter(j)
 
 
-# Components that are net loads (may be negative in an hour); all others must be >= 0.
-NET_PARTS = ("ELECTRICITY_PROSUMER_BEHIND_THE_METER_FIXED_LOAD",)
+def _node_tag_ok(rows, node: str) -> bool:
+    tags = [r[1] for r in rows[:10] if r and r[0] == "Market Node:"]
+    return tags in ([node], [node.removesuffix("_OFF")])         # offshore workbooks say "DEKF", not "DEKF_OFF"
 
 
-def demand_file(z: ZipFile, member: str, year: int, allow_negative: bool = False) -> dict:
-    """DE00 / LUG1 sheets of one hourly demand workbook: per filled climate column, annual sum and peak."""
+def _labelled(rows, sheet: str, member: str, stop: str = "Date") -> dict:
+    """Column-A label -> {value, cell} for numeric column-B rows, until `stop`; duplicate labels refused."""
+    out = {}
+    for i, r in enumerate(rows, start=1):
+        a, b = r[0], r[1] if len(r) > 1 else None
+        if a == stop:
+            break
+        if a == "Market Node:" or not (isinstance(a, str) and a.strip()):
+            continue
+        if isinstance(b, (int, float)) and not isinstance(b, bool):
+            label = " ".join(a.split())
+            if label in out:
+                raise ValueError(f"{member} {sheet}: label {label!r} twice")
+            if not math.isfinite(b) or b < 0:
+                raise ValueError(f"{member} {sheet}: {label!r} = {b!r}")
+            out[label] = {"value": b, "cell": f"{sheet}!B{i}"}
+    return out
+
+
+def pemmdb_node(z: ZipFile, node: str, year: int) -> dict:
+    """Fleet of one PEMMDB node workbook, read by label: wind/solar/hydro rows, batteries, thermal per fuel."""
+    member = f"PEMMDB_2.X/{year}/PEMMDB_{node}_NationalTrends_{year}.xlsx"
+    wb = _book(z.read(member))
+    try:
+        out = {"member": member}
+        for sheet in ("Wind", "Solar", "Hydro"):
+            rows = list(wb[sheet].iter_rows(min_row=1, max_row=80, max_col=2, values_only=True))
+            if not _node_tag_ok(rows, node):
+                raise ValueError(f"{member} {sheet}: market node label is not {node}")
+            out[sheet.lower()] = _labelled(rows, sheet, member)
+        rows = list(wb["Battery"].iter_rows(min_row=1, max_row=20, max_col=5, values_only=True))
+        if not _node_tag_ok(rows, node):
+            raise ValueError(f"{member} Battery: market node label is not {node}")
+        out["battery"] = {}
+        for i, r in enumerate(rows, start=1):
+            if r[0] in ("Battery Utility Scale", "Battery Residential"):
+                key = r[0].lower().replace(" ", "_")
+                if key in out["battery"]:
+                    raise ValueError(f"{member} Battery: {r[0]!r} twice")
+                vals = [0 if v in (None, "") else v for v in r[2:5]]
+                if any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in vals):
+                    raise ValueError(f"{member} Battery: {r[0]!r} has {r[2:5]!r}")
+                out["battery"][key] = {"discharge_mw": vals[0], "charge_mw": vals[1], "energy_mwh": vals[2],
+                                       "cells": f"Battery!C{i}:E{i}"}
+        rows = list(wb["Thermal"].iter_rows(min_row=1, max_col=3, values_only=True))
+        if not _node_tag_ok(rows, node):
+            raise ValueError(f"{member} Thermal: market node label is not {node}")
+        head = [i for i, r in enumerate(rows) if r[0] == "Fuel & Plant type"]
+        if len(head) != 1 or "Net generating capacity" not in str(rows[head[0]][2]):
+            raise ValueError(f"{member} Thermal: header not found")
+        fuel, thermal = None, {}
+        for i in range(head[0] + 1, len(rows)):
+            a, cap = rows[i][0], rows[i][2]
+            if a not in (None, ""):
+                fuel = str(a).strip()
+            if fuel and isinstance(cap, (int, float)) and not isinstance(cap, bool):
+                if cap < 0 or not math.isfinite(cap):
+                    raise ValueError(f"{member} Thermal: row {i + 1} capacity {cap!r}")
+                t = thermal.setdefault(fuel, {"mw": 0.0, "rows": []})
+                t["mw"] += cap
+                t["rows"].append(i + 1)
+        out["thermal_mw_by_fuel"] = {k: {"mw": v["mw"], "cells": f"Thermal!C{v['rows'][0]}:C{v['rows'][-1]}"}
+                                     for k, v in thermal.items()}
+        return out
+    finally:
+        wb.close()
+
+
+def _sum_labels(rows: dict, include: str, exclude: str = "\x00") -> float:
+    return sum(v["value"] for k, v in rows.items() if include in k and exclude not in k)
+
+
+def fleet_zone(nodes: dict) -> dict:
+    """Zone aggregate of node fleets (node -> pemmdb_node) for one year. Grid-connected = Total - dedicated."""
+    def one(label_total: str, dedicated: list[str], sheet: str) -> float:
+        tot = sum(n[sheet].get(label_total, {"value": 0})["value"] for n in nodes.values())
+        ded = sum(v["value"] for n in nodes.values() for k, v in n[sheet].items() if any(d == k for d in dedicated))
+        return tot - ded
+    agg = {
+        "onshore_gw": one("Installed capacities Onshore wind Total(GW):", ["Installed capacities Onshore wind dedicated (GW):"], "wind"),
+        "offshore_gw": one("Installed capacities Offshore wind Total (GW):",
+                           ["Installed capacities Offshore wind dedicated - hub ready (GW):",
+                            "Installed capacities Offshore wind dedicated - radial (GW):"], "wind"),
+        "pv_gw": one("Installed capacities Photovoltaic (GW):", ["Installed capacities Photovoltaic dedicated (GW):"], "solar"),
+        "battery_utility": {k: sum(n["battery"].get("battery_utility_scale", {}).get(k, 0) for n in nodes.values())
+                            for k in ("discharge_mw", "charge_mw", "energy_mwh")},
+        "battery_residential": {k: sum(n["battery"].get("battery_residential", {}).get(k, 0) for n in nodes.values())
+                                for k in ("discharge_mw", "charge_mw", "energy_mwh")},
+        "thermal_mw_by_fuel": {}, "hydro": {}, "nodes": sorted(nodes)}
+    for n in nodes.values():
+        for fuel, v in n["thermal_mw_by_fuel"].items():
+            agg["thermal_mw_by_fuel"][fuel] = agg["thermal_mw_by_fuel"].get(fuel, 0.0) + v["mw"]
+        for label, v in n["hydro"].items():
+            agg["hydro"][label] = agg["hydro"].get(label, 0.0) + v["value"]
+    return agg
+
+
+def fleet(path: Path, model: list[str]) -> tuple[dict, dict]:
+    with ZipFile(path) as z:
+        names = [n for n in z.namelist() if n.endswith(".xlsx") and "__MACOSX" not in n]
+        by_node: dict = {}
+        for y in PEMMDB_YEARS:
+            prefix = f"PEMMDB_2.X/{y}/PEMMDB_"
+            for n in names:
+                if not n.startswith(prefix):
+                    continue
+                node = n[len(prefix):].split("_NationalTrends_")[0]
+                if zone_of(node, model) is not None:
+                    by_node.setdefault(node, {})[str(y)] = pemmdb_node(z, node, y)
+    zones: dict = {}
+    for node, years in by_node.items():
+        for y, d in years.items():
+            zones.setdefault(zone_of(node, model), {}).setdefault(y, {})[node] = d
+    return by_node, {zn: {y: fleet_zone(nodes) for y, nodes in ys.items()} for zn, ys in zones.items()}
+
+
+def demand_file(z: ZipFile, member: str, year: int, model: list[str], allow_negative: bool = False) -> dict:
+    """Every in-model node sheet of one hourly demand workbook: per filled climate column, annual sum and peak."""
     wb = _book(z.read(member))
     try:
         out = {"member": member, "nodes": {}}
-        for node in NODES:
-            if node not in wb.sheetnames:
-                out["nodes"][node] = {"absent": True}
+        for node in wb.sheetnames:
+            if zone_of(node, model) is None:
                 continue
             ws = wb[node]
             head = list(ws.iter_rows(min_row=1, max_row=11, values_only=True))
@@ -290,11 +413,10 @@ def demand_file(z: ZipFile, member: str, year: int, allow_negative: bool = False
             if stats["hours"] != 8760:
                 raise ValueError(f"{member}!{node}: {stats['hours']} hourly rows, expected 8760")
             cols = {}
-            for j, s in stats["columns"].items():
-                cols[str(head[9][j - 1])] = {"ws": head[10][j - 1], "sum": s["sum"], "peak": s["max"], "min": s["min"],
+            for j, st in stats["columns"].items():
+                cols[str(head[9][j - 1])] = {"ws": head[10][j - 1], "sum": st["sum"], "peak": st["max"], "min": st["min"],
                                             "cells": f"{node}!{_col(j)}12:{_col(j)}{11 + stats['hours']}"}
-            out["nodes"][node] = {"hours": stats["hours"], "climate_columns": cols,
-                                  "unit": "not stated in the sheet (hourly values; sum = annual energy in value-hours)"}
+            out["nodes"][node] = {"hours": stats["hours"], "climate_columns": cols}
         return out
     finally:
         wb.close()
@@ -309,7 +431,7 @@ def demand_member(names: list[str], folder: str, part: str) -> str | None:
     return hits[0] if hits else None
 
 
-def demand(path: Path, root: str, years) -> dict:
+def demand(path: Path, root: str, years, model: list[str]) -> dict:
     out = {}
     with ZipFile(path) as z:
         names = [n for n in z.namelist() if "__MACOSX" not in n]
@@ -318,12 +440,18 @@ def demand(path: Path, root: str, years) -> dict:
             out[str(y)] = {}
             for part in DEMAND_PARTS:
                 m = demand_member(names, folder, part)
-                out[str(y)][part] = demand_file(z, m, y, part in NET_PARTS) if m else {"absent": True}
+                out[str(y)][part] = demand_file(z, m, y, model, part in NET_PARTS) if m else {"absent": True}
                 print(f"  demand {root} {y} {part}: {'read' if m else 'absent'}", file=sys.stderr, flush=True)
     return out
 
 
-def hydro(path: Path) -> dict:
+def demand_zones(dem: dict) -> dict[str, str]:
+    """Demand node -> zone, from the nodes actually present in any central part (LUG1 -> DE_LU etc.)."""
+    nodes = {n for parts in dem.values() for f in parts.values() if not f.get("absent") for n in f["nodes"]}
+    return {n: ZONE_OF.get(n[:2], n[:2]) for n in sorted(nodes)}
+
+
+def hydro(path: Path, model: list[str]) -> dict:
     out, raw = {}, {}
     with ZipFile(path) as z:
         for n in z.namelist():
@@ -331,65 +459,69 @@ def hydro(path: Path) -> dict:
                 continue
             stem = n.rsplit("/", 1)[1][:-4]                      # e.g. DE00_Hydro_Inflows_HRR_2030
             node, _, _, kind, year = stem.split("_")
-            if node not in HYDRO_NODES:
+            if node[:2] not in model:
                 continue
             data = z.read(n)
             raw[(node, kind, year)] = data
-            out.setdefault(year, {}).setdefault(node, {})[kind] = {"member": n, **hydro_csv_stats(data.decode("utf-8"))}
+            if zone_of(node, model) is not None:
+                out.setdefault(year, {}).setdefault(node, {})[kind] = {"member": n, **hydro_csv_stats(data.decode("utf-8"))}
     checks = {}
     for (node, kind, year), data in raw.items():
         if node == "LU00":
             twin = raw.get(("LUG1", kind, year))
             checks[f"{year}_{kind}"] = "identical" if twin == data else ("LUG1 absent" if twin is None else "differs")
+    if any(v != "identical" for v in checks.values()):
+        raise ValueError(f"LU00 hydro is not identical to LUG1: {checks} (exclusion rule no longer holds)")
     return {"by_year": out, "lu00_vs_lug1": checks,
-            "kinds_note": "file suffix as published (e.g. HRR, HRI, HOL); meaning per the TYNDP README (not fetched)"}
+            "kinds_note": "README: HRR run-of-river, HPI pondage, HRI reservoir, HOL open-loop pumping, HCL closed-loop pumping"}
 
 
-def grid(path: Path) -> dict:
+def grid(path: Path, model: list[str]) -> dict:
     wb = _book(ZipFile(path).read("Line-data/ReferenceGrid_Electricity.xlsx"))
     try:
         out = {"member": "Line-data/ReferenceGrid_Electricity.xlsx"}
         for y in CENTRAL_YEARS:
-            ws = wb[f"Year_{y}"]
-            rows = list(ws.iter_rows(min_row=1, max_col=5, values_only=True))
+            rows = list(wb[f"Year_{y}"].iter_rows(min_row=1, max_col=5, values_only=True))
             if tuple(rows[0]) != GRID_HEAD:
                 raise ValueError(f"Year_{y}: unexpected header {rows[0]}")
             borders = {}
             for i, r in enumerate(rows[1:], start=2):
                 b = str(r[0] or "")
-                if not any(n in b.split("-") for n in HYDRO_NODES):
+                ends = b.split("-")
+                if len(ends) != 2 or not any(e[:2] in model for e in ends):
                     continue
                 if b in borders:
                     raise ValueError(f"Year_{y}: border {b} listed twice")
                 borders[b] = {"direct_2025_mw": r[1], "indirect_2025_mw": r[2], "dir1_mw": r[3], "dir2_mw": r[4],
-                              "cells": f"Year_{y}!B{i}:E{i}"}
+                              "zones": [zone_of(e, model) for e in ends], "cells": f"Year_{y}!B{i}:E{i}"}
             out[str(y)] = borders
         out["columns_note"] = ("B/C: 2025 reference NTC; D/E: target-year summary per direction "
-                               "(direction 1 = first node to second in the border name)")
+                               "(direction 1 = first node to second in the border name); zones None = outside the model or excluded")
         return out
     finally:
         wb.close()
 
 
-def btm(path: Path) -> dict:
+def btm(path: Path, model: list[str]) -> dict:
     wb = _book(ZipFile(path).read("BTM-behind_the_meter/Capacities.xlsx"))
     try:
-        ws = wb["DE"]
-        rows = list(ws.iter_rows(min_row=1, max_row=11, max_col=9, values_only=True))
-        if rows[1][1] != "Renewables" or rows[7][1] != "Batteries":
-            raise ValueError("BTM Capacities DE: section labels moved")
-        ren_years, bat_years, bat_units = rows[2][1:5], rows[8][1:9], rows[9][1:9]
-        if tuple(ren_years) != CENTRAL_YEARS:
-            raise ValueError(f"BTM renewables years {ren_years}")
-        out = {"member": "BTM-behind_the_meter/Capacities.xlsx", "sheet": "DE",
-               "renewables_note": rows[1][3], "renewables_gw": {}, "batteries": {}}
-        for k, y in enumerate(CENTRAL_YEARS):
-            out["renewables_gw"][str(y)] = {"value": rows[4][1 + k], "cell": f"DE!{_col(2 + k)}5"}
-            j = 1 + 2 * k
-            if bat_years[2 * k] != y or bat_units[2 * k] != "Gen / GW" or bat_units[2 * k + 1] != "Sto / GWh":
-                raise ValueError(f"BTM batteries columns for {y} moved")
-            out["batteries"][str(y)] = {"gw": rows[10][j], "gwh": rows[10][j + 1], "cells": f"DE!{_col(j + 1)}11:{_col(j + 2)}11"}
-        out["countries_in_file"] = wb.sheetnames
+        out = {"member": "BTM-behind_the_meter/Capacities.xlsx", "countries_in_file": wb.sheetnames, "by_country": {}}
+        for cc in wb.sheetnames:
+            if cc not in model:
+                continue
+            rows = list(wb[cc].iter_rows(min_row=1, max_row=11, max_col=9, values_only=True))
+            if rows[0][0] != cc or rows[1][1] != "Renewables" or rows[7][1] != "Batteries":
+                raise ValueError(f"BTM Capacities {cc}: section labels moved")
+            if tuple(rows[2][1:5]) != CENTRAL_YEARS:
+                raise ValueError(f"BTM {cc} renewables years {rows[2][1:5]}")
+            d = {"renewables_note": rows[1][3], "renewables_gw": {}, "batteries": {}}
+            for k, y in enumerate(CENTRAL_YEARS):
+                d["renewables_gw"][str(y)] = {"value": rows[4][1 + k], "cell": f"{cc}!{_col(2 + k)}5"}
+                j = 1 + 2 * k
+                if rows[8][j] != y or rows[9][j] != "Gen / GW" or rows[9][j + 1] != "Sto / GWh":
+                    raise ValueError(f"BTM {cc} batteries columns for {y} moved")
+                d["batteries"][str(y)] = {"gw": rows[10][j], "gwh": rows[10][j + 1], "cells": f"{cc}!{_col(j + 1)}11:{_col(j + 2)}11"}
+            out["by_country"][cc] = d
         return out
     finally:
         wb.close()
@@ -409,23 +541,22 @@ def variant_prices(path: Path, root: str, sheet: str) -> dict:
 
 
 def compare_prices(central: dict, variant: dict) -> dict:
-    """variant / central per row and year (both real 2024 EUR); identical rows are flagged."""
-    out = {}
-    for row, by_year in variant.items():
-        out[row] = {y: (v["value"] / central[row][y]["value"]) if central[row][y]["value"] else None
-                    for y, v in by_year.items()}
-    return out
+    """variant / central per row and year (both real 2024 EUR)."""
+    return {row: {y: (v["value"] / central[row][y]["value"]) if central[row][y]["value"] else None
+                  for y, v in by_year.items()} for row, by_year in variant.items()}
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--raw-dir", type=Path, help="e4-<stamp> fetch folder (default: newest)")
+    p.add_argument("--raw-dir", type=Path, help="e4-<stamp> fetch folder (default: newest with Demand.zip)")
     p.add_argument("--out", type=Path)
     p.add_argument("--skip-demand", action="store_true", help="faster run without the large demand workbooks")
+    p.add_argument("--countries", help="comma list overriding the hindcast set (tests use a subset)")
     args = p.parse_args(argv)
     try:
         from lt_e0_draft import CAPACITY, FUEL, verified as e0_verified
         from lt_e4_de_draft import fuel_prices
+        model = args.countries.split(",") if args.countries else countries()
         raw = args.raw_dir or latest_batch("Demand.zip")
         files = {n: verified(raw, n) for n in ("Line-data.zip", "BTM-behind_the_meter.zip", "Hydro-Inflow.zip",
                                                "High-Economy.zip", "Low-Economy.zip", "hicp_annual_index.json",
@@ -434,7 +565,6 @@ def main(argv=None) -> int:
         central_path, central_src = e0_verified(e0_raw, FUEL)
         cap_path, cap_src = e0_verified(e0_raw, CAPACITY)
         meth_path, meth_src = e0_verified(e0_raw, METHODOLOGY)
-        losses = loss_factors(meth_path)
         central = fuel_prices(central_path, "NT", PRICE_YEARS)
         variants = {"high_economy": variant_prices(files["High-Economy.zip"][0], "High-Economy", "HEV"),
                     "low_economy": variant_prices(files["Low-Economy.zip"][0], "Low-Economy", "LEV")}
@@ -446,28 +576,34 @@ def main(argv=None) -> int:
         currency["EA20_2026_check"] = hicp_conversion(annual, monthly, HICP_GEO, 2026)   # evidence for the 2025 choice
         if not currency[HICP_GEO]["available"]:
             raise ValueError(f"HICP {HICP_GEO} {HICP_WANTED} factor not available in the fetch")
-        draft = {"kind": "e4_scenario_inputs_draft", "code_version": CODE_VERSION, "ready": False, "zone": "DE_LU",
-                 "nodes": list(NODES), "extracted": date.today().isoformat(),
+        fleet_nodes, fleet_zones = fleet(cap_path, model)
+        draft = {"kind": "e4_scenario_inputs_draft", "code_version": CODE_VERSION, "ready": False,
+                 "focus_zone": "DE_LU", "countries": model, "zone_of": ZONE_OF, "storage_nodes": list(STORAGE_NODES),
+                 "excluded_nodes": EXCLUDED_NODES, "extracted": date.today().isoformat(),
                  "attribution": ["TYNDP 2026 Scenarios (ENTSO-E/ENTSOG), CC BY 4.0", "Eurostat HICP (CC BY 4.0)"],
                  "source_files": [s for _, s in files.values()] + [central_src, cap_src, meth_src],
-                 "loss_factors_t39": losses,
-                 "storage_nodes": list(STORAGE_NODES), "hydro_capacity": hydro_capacity(cap_path),
                  "source_currency_basis": "real 2024 EUR (TYNDP methodology T5!B2)",
-                 "fuel_and_co2_central": central, "fuel_and_co2_variants": variants,
-                 "currency": currency, "grid": grid(files["Line-data.zip"][0]), "btm": btm(files["BTM-behind_the_meter.zip"][0]),
-                 "hydro": hydro(files["Hydro-Inflow.zip"][0])}
+                 "fuel_and_co2_central": central, "fuel_and_co2_variants": variants, "currency": currency,
+                 "fleet_nodes": fleet_nodes, "fleet_zones": fleet_zones,
+                 "fleet_rule": "grid-connected wind/solar = TYNDP Total minus dedicated (off-grid electrolyser supply)",
+                 "grid": grid(files["Line-data.zip"][0], model), "btm": btm(files["BTM-behind_the_meter.zip"][0], model),
+                 "hydro_inflow": hydro(files["Hydro-Inflow.zip"][0], model)}
         if not args.skip_demand:
-            draft["demand_central"] = demand(files["Demand.zip"][0], "Demand", CENTRAL_YEARS)
-            draft["demand_high_economy"] = demand(files["High-Economy.zip"][0], "High-Economy", VARIANT_YEARS)
-            draft["demand_low_economy"] = demand(files["Low-Economy.zip"][0], "Low-Economy", VARIANT_YEARS)
-            draft["demand_fixed_total"] = {"central": demand_totals(draft["demand_central"], losses)}
+            draft["demand_central"] = demand(files["Demand.zip"][0], "Demand", CENTRAL_YEARS, model)
+            draft["demand_high_economy"] = demand(files["High-Economy.zip"][0], "High-Economy", VARIANT_YEARS, model)
+            draft["demand_low_economy"] = demand(files["Low-Economy.zip"][0], "Low-Economy", VARIANT_YEARS, model)
+            zones = demand_zones(draft["demand_central"])
+            losses = loss_factors(meth_path, list(zones))
+            draft["demand_nodes"] = zones
+            draft["loss_factors_t39"] = losses
+            draft["demand_fixed_total"] = {"central": demand_totals(draft["demand_central"], zones, losses)}
             for k in ("high_economy", "low_economy"):
-                draft["demand_fixed_total"][k] = demand_totals(draft[f"demand_{k}"], losses, draft["demand_central"])
+                draft["demand_fixed_total"][k] = demand_totals(draft[f"demand_{k}"], zones, losses, draft["demand_central"])
+            draft["demand_rule"] = ("fixed demand with T39 losses (owner 2026-12-06); flexible EV charging, hybrid heat "
+                                    "pumps, electrolysers left out (known limitation; NT+ KPI dashboard fetch to size them)")
             draft["demand_unit"] = ("MW per hour, so sums are MWh: by magnitude (DE00 market 2030 = 5.8e8; in kW it "
                                     "would be 0.58 TWh for Germany). README: units may differ across datasets.")
-            draft["demand_open"] = ["whether the demand series already include T39 grid losses (both totals kept)",
-                                    "flexible EV charging, hybrid heat pumps, electrolysers: endogenous in TYNDP, not in the fixed files"]
-        out = args.out or REPO / "local_only/lt/scenario-drafts" / f"e4-de-inputs-{date.today().strftime('%Y%m%d')}.json"
+        out = args.out or REPO / "local_only/lt/scenario-drafts" / f"e4-inputs-{date.today().strftime('%Y%m%d')}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(draft, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
         print(f"written to {out}")

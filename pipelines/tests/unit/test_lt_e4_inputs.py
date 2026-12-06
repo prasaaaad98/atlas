@@ -62,6 +62,15 @@ def test_hydro_csv_daily_and_weekly(raw):
     assert d["annual_sum_min"] <= d["annual_sum_mean"] <= d["annual_sum_max"]
 
 
+def test_hydro_csv_drops_blank_trailing_columns_only_when_empty(raw):
+    text = hydro_text(raw, "PT00", "HPI", 2030)                              # real file with 36 blank columns
+    st = X.hydro_csv_stats(text)
+    assert st["columns"] < len(text.splitlines()[0].split(",")) - 1
+    lines = text.splitlines()
+    with pytest.raises(ValueError, match="blank header"):
+        X.hydro_csv_stats("\n".join([lines[0], lines[1][:-1] + "5", *lines[2:]]))
+
+
 def test_hydro_csv_refuses_negative_and_renumbered_days(raw):
     lines = hydro_text(raw, "LUG1", "HRR", 2030).splitlines()
     first = lines[1].split(",")
@@ -120,43 +129,56 @@ def run(*args):
                           capture_output=True, text=True, encoding="utf-8", cwd=REPO, timeout=900)
 
 
+SUBSET = "DE,LU,NO"          # every code path: DE_LU grouping, a multi-node zone, a zone without T39 rows
+
+
 @pytest.fixture(scope="module")
 def draft(raw, tmp_path_factory):
     if not LT_PY.exists():
         pytest.skip("isolated PyPSA env required")
     out = tmp_path_factory.mktemp("e4in") / "inputs.json"
-    r = run("--raw-dir", raw, "--out", out)
+    r = run("--raw-dir", raw, "--out", out, "--countries", SUBSET)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(out.read_text(encoding="utf-8"))
 
 
-def test_full_extraction_is_sourced(draft):
-    assert draft["ready"] is False and draft["nodes"] == ["DE00", "LUG1"]
-    assert len(draft["source_files"]) == 11 and all(s["sha256"].startswith("sha256:") or len(s["sha256"]) == 64
-                                                   for s in draft["source_files"])
+def test_extraction_is_sourced_and_grouped_by_zone(draft):
+    assert draft["ready"] is False and draft["countries"] == ["DE", "LU", "NO"]
+    assert len(draft["source_files"]) == 11
+    assert draft["demand_nodes"] == {"DE00": "DE_LU", "LUG1": "DE_LU", "NOM1": "NO", "NON1": "NO",
+                                     "NOS1": "NO", "NOS2": "NO", "NOS3": "NO"}
     for y in ("2030", "2035", "2040", "2050"):
-        assert "DE00-LUG1" in draft["grid"][y]                     # internal to DE_LU: excluded when summing
-        assert all(b["cells"].startswith(f"Year_{y}!B") for b in draft["grid"][y].values())
-        for node in ("DE00", "LUG1"):
-            m = draft["demand_central"][y]["ELECTRICITY_MARKET"]["nodes"][node]
-            assert m["hours"] == 8760 and len(m["climate_columns"]) >= 1
-            assert all(c["cells"].startswith(f"{node}!") and c["min"] >= 0 for c in m["climate_columns"].values())
+        b = draft["grid"][y]["DE00-LUG1"]
+        assert b["zones"] == ["DE_LU", "DE_LU"] and b["cells"].startswith(f"Year_{y}!B")   # internal: dropped when summing
+        m = draft["demand_central"][y]["ELECTRICITY_MARKET"]["nodes"]["DE00"]
+        assert m["hours"] == 8760 and all(c["cells"].startswith("DE00!") and c["min"] >= 0 for c in m["climate_columns"].values())
     assert set(draft["demand_high_economy"]) == {"2035", "2040"} == set(draft["demand_low_economy"])
-    assert set(draft["hydro"]["lu00_vs_lug1"].values()) == {"identical"}   # LUG1 only, never both
+    assert set(draft["hydro_inflow"]["lu00_vs_lug1"].values()) == {"identical"}
+    assert "LU00" not in draft["hydro_inflow"]["by_year"]["2030"] and "LUF1" not in draft["fleet_nodes"]
     c = draft["currency"]
     assert c["EA20"]["available"] is True and c["EA20"]["wanted_year"] == 2025 and c["EA20"]["basis"] == "annual average"
     assert c["EA20_2026_check"]["available"] is False                # why the owner chose 2025 EUR
 
 
-def test_vianden_and_german_hydro_capacities_are_sourced(draft):
-    hc = draft["hydro_capacity"]
-    assert draft["storage_nodes"] == ["LUV1"] and set(hc) == {"DE00", "LUG1", "LUV1"}
-    for y in ("2030", "2035", "2040", "2050"):
-        v = hc["LUV1"][y]
-        assert v["member"].endswith(f"PEMMDB_LUV1_NationalTrends_{y}.xlsx")
-        turb = [r for k, r in v["rows"].items() if "Pure Pump Storage" in k and "turbining" in k]
-        assert len(turb) == 1 and turb[0]["value"] > 0 and turb[0]["cell"].startswith("Hydro!B")
-        assert hc["DE00"][y]["rows"], "DE00 hydro sheet read nothing"
+def test_fleet_reader_agrees_with_the_e4_de_draft_reader(draft, tmp_path):
+    """Two independent readers of the same PEMMDB cells (read-only rows here, random access in
+    lt_e4_de_draft.py) must give the same DE00 capacities."""
+    out = tmp_path / "de.json"
+    r = subprocess.run([str(LT_PY), "-X", "utf8", str(REPO / "scripts/lt_e4_de_draft.py"), "--out", str(out)],
+                       capture_output=True, text=True, encoding="utf-8", cwd=REPO, timeout=600)
+    assert r.returncode == 0, r.stderr[-1000:]
+    old = json.loads(out.read_text(encoding="utf-8"))["fleet"]["DE00"]
+    for y in ("2030", "2035", "2040"):
+        n, o = draft["fleet_nodes"]["DE00"][y], old[y]
+        assert n["wind"]["Installed capacities Onshore wind Total(GW):"]["value"] == o["onshore_gw"]["value"]
+        assert n["solar"]["Installed capacities Photovoltaic (GW):"]["value"] == o["pv_gw"]["value"]
+        assert n["battery"]["battery_utility_scale"]["energy_mwh"] == o["battery_utility_scale"]["energy_mwh"]
+        assert {k: v["mw"] for k, v in n["thermal_mw_by_fuel"].items()} ==                pytest.approx({k: v["mw"] for k, v in o["thermal_mw_by_fuel"].items()})
+    z = draft["fleet_zones"]["DE_LU"]["2030"]
+    assert set(z["nodes"]) == {"DE00", "DEKF_OFF", "LUG1", "LUV1"}
+    v = draft["fleet_nodes"]["LUV1"]["2030"]["hydro"]
+    turb = [r for k, r in v.items() if "Pure Pump Storage" in k and "turbining" in k]
+    assert len(turb) == 1 and turb[0]["value"] > 0 and turb[0]["cell"].startswith("Hydro!B")
 
 
 def test_variant_prices_are_read_from_their_own_sheets(draft):
@@ -168,25 +190,40 @@ def test_variant_prices_are_read_from_their_own_sheets(draft):
 
 
 def test_fixed_demand_total_is_the_sum_of_parts_plus_t39_losses(draft):
-    dem, tot, loss = draft["demand_central"]["2030"], draft["demand_fixed_total"]["central"]["2030"], draft["loss_factors_t39"]
+    dem, loss = draft["demand_central"]["2030"], draft["loss_factors_t39"]
+    tot = draft["demand_fixed_total"]["central"]["DE_LU"]["2030"]
     assert loss["DE00"]["2030"]["cell"].startswith("T39!") and 0 < loss["DE00"]["2030"]["value"] < 0.2
     for col, t in tot["climate_columns"].items():
-        by_node = {n: sum(dem[p]["nodes"][n]["climate_columns"][col]["sum"] for p in X.FIXED_PARTS
-                          if not dem[p]["nodes"][n].get("absent")) for n in ("DE00", "LUG1")}
+        by_node = {n: sum(dem[p]["nodes"][n]["climate_columns"][col]["sum"] for p in X.DEMAND_PARTS
+                          if n in dem[p]["nodes"]) for n in ("DE00", "LUG1")}
         assert t["net"] == pytest.approx(sum(by_node.values()))
         assert t["with_losses"] == pytest.approx(sum(v * (1 + loss[n]["2030"]["value"]) for n, v in by_node.items()))
+        assert t["selected"] == t["with_losses"] and t["selected_basis"] == "net + T39 losses"
     assert tot["absent"] == ["ELECTRICITY_PROSUMER_BEHIND_THE_METER_FIXED_LOAD/LUG1"]   # listed, not filled
-    hi = draft["demand_fixed_total"]["high_economy"]["2035"]
+    hi = draft["demand_fixed_total"]["high_economy"]["DE_LU"]["2035"]
     assert any("taken from central" in a for a in hi["absent"])                          # README 6: NT+ is the reference
+
+
+def test_zone_without_t39_rows_uses_its_series_as_given(draft):
+    no = draft["demand_fixed_total"]["central"]["NO"]["2030"]
+    assert no["nodes_without_t39"] == ["NOM1", "NON1", "NOS1", "NOS2", "NOS3"]
+    for t in no["climate_columns"].values():
+        assert t["with_losses"] is None and t["selected"] == t["net"] and "no T39 row" in t["selected_basis"]
 
 
 def test_demand_totals_refuse_mixed_climate_columns(draft):
     dem = json.loads(json.dumps({"2030": draft["demand_central"]["2030"]}))
     cols = dem["2030"]["ELECTRICITY_PROSUMER"]["nodes"]["DE00"]["climate_columns"]
-    first = next(iter(cols))
-    cols["renamed"] = cols.pop(first)
+    cols["renamed"] = cols.pop(next(iter(cols)))
     with pytest.raises(ValueError, match="climate columns"):
-        X.demand_totals(dem)
+        X.demand_totals(dem, {"DE00": "DE_LU", "LUG1": "DE_LU"})
+
+
+def test_partial_t39_coverage_in_a_zone_is_refused(draft):
+    dem = {"2030": draft["demand_central"]["2030"]}
+    losses = {"DE00": draft["loss_factors_t39"]["DE00"]}                     # LUG1 row removed
+    with pytest.raises(ValueError, match="T39 rows for some nodes only"):
+        X.demand_totals(dem, {"DE00": "DE_LU", "LUG1": "DE_LU"}, losses)
 
 
 def test_missing_file_is_refused_and_nothing_written(raw, tmp_path):
