@@ -132,7 +132,7 @@ def draft(raw, tmp_path_factory):
 
 def test_full_extraction_is_sourced(draft):
     assert draft["ready"] is False and draft["nodes"] == ["DE00", "LUG1"]
-    assert len(draft["source_files"]) == 10 and all(s["sha256"].startswith("sha256:") or len(s["sha256"]) == 64
+    assert len(draft["source_files"]) == 11 and all(s["sha256"].startswith("sha256:") or len(s["sha256"]) == 64
                                                    for s in draft["source_files"])
     for y in ("2030", "2035", "2040", "2050"):
         assert "DE00-LUG1" in draft["grid"][y]                     # internal to DE_LU: excluded when summing
@@ -165,6 +165,28 @@ def test_variant_prices_are_read_from_their_own_sheets(draft):
     assert all(c["cell"].startswith("LEV!") for row in v["low_economy"]["rows"].values() for c in row.values())
     hi, lo = v["high_economy"]["ratio_to_central"]["Gas"], v["low_economy"]["ratio_to_central"]["Gas"]
     assert all(hi[y] > 1 > lo[y] for y in hi)                     # high above central above low, every year
+
+
+def test_fixed_demand_total_is_the_sum_of_parts_plus_t39_losses(draft):
+    dem, tot, loss = draft["demand_central"]["2030"], draft["demand_fixed_total"]["central"]["2030"], draft["loss_factors_t39"]
+    assert loss["DE00"]["2030"]["cell"].startswith("T39!") and 0 < loss["DE00"]["2030"]["value"] < 0.2
+    for col, t in tot["climate_columns"].items():
+        by_node = {n: sum(dem[p]["nodes"][n]["climate_columns"][col]["sum"] for p in X.FIXED_PARTS
+                          if not dem[p]["nodes"][n].get("absent")) for n in ("DE00", "LUG1")}
+        assert t["net"] == pytest.approx(sum(by_node.values()))
+        assert t["with_losses"] == pytest.approx(sum(v * (1 + loss[n]["2030"]["value"]) for n, v in by_node.items()))
+    assert tot["absent"] == ["ELECTRICITY_PROSUMER_BEHIND_THE_METER_FIXED_LOAD/LUG1"]   # listed, not filled
+    hi = draft["demand_fixed_total"]["high_economy"]["2035"]
+    assert any("taken from central" in a for a in hi["absent"])                          # README 6: NT+ is the reference
+
+
+def test_demand_totals_refuse_mixed_climate_columns(draft):
+    dem = json.loads(json.dumps({"2030": draft["demand_central"]["2030"]}))
+    cols = dem["2030"]["ELECTRICITY_PROSUMER"]["nodes"]["DE00"]["climate_columns"]
+    first = next(iter(cols))
+    cols["renamed"] = cols.pop(first)
+    with pytest.raises(ValueError, match="climate columns"):
+        X.demand_totals(dem)
 
 
 def test_missing_file_is_refused_and_nothing_written(raw, tmp_path):

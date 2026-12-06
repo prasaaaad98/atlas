@@ -149,6 +149,79 @@ def column_stats(rows, first_col: int = 3, allow_negative: bool = False) -> dict
     return {"hours": n, "columns": {j: {"sum": sum(v), "min": min(v), "max": max(v)} for j, v in acc.items()}}
 
 
+# Fixed electricity demand = these four components summed over DE00 + LUG1 (README 2026-12-06: "electricity
+# demand ... e-market and prosumer", "fixed passenger EV charging ... street (e-market) and prosumer",
+# "fixed load ... behind-the-meter"; T38: the BTM load is the home-battery dispatch). Not included because
+# TYNDP solves them inside its own model: flexible EV charging, hybrid heat pumps, electrolysers.
+FIXED_PARTS = DEMAND_PARTS
+METHODOLOGY = "TYNDP_2026_Scenario_Methodology_DataTables.xlsx"
+
+
+def demand_totals(dem: dict, losses: dict | None = None, reference: dict | None = None) -> dict:
+    """Per target year and climate column: fixed demand (sum of FIXED_PARTS over NODES), annual units.
+
+    Climate columns must be the same set in every part and node (else error: no mixing of weather
+    scenarios). An absent part/sheet contributes nothing and is listed. With `losses` (node -> year ->
+    fraction of net demand, T39) a second total adds them per node. With `reference` (the central
+    demand), a part absent from `dem` is taken from it for the same year and climate columns: README 6,
+    "for all other data categories, the National Trends + dataset should be considered as the reference".
+    """
+    out = {}
+    for y, parts in dem.items():
+        cols, totals, absent = None, {}, []
+        for part in FIXED_PARTS:
+            f = parts.get(part, {"absent": True})
+            if f.get("absent") and reference is not None and not reference.get(y, {}).get(part, {"absent": True}).get("absent"):
+                f = reference[y][part]
+                absent.append(f"{part} (taken from central)")
+            elif f.get("absent"):
+                absent.append(part)
+                continue
+            for node in NODES:
+                nd = f["nodes"][node]
+                if nd.get("absent"):
+                    absent.append(f"{part}/{node}")
+                    continue
+                these = set(nd["climate_columns"])
+                if cols is None:
+                    cols = these
+                elif these != cols:
+                    raise ValueError(f"{y} {part}/{node}: climate columns {sorted(these)} differ from {sorted(cols)}")
+                for c, v in nd["climate_columns"].items():
+                    t = totals.setdefault(c, {"net": 0.0, "with_losses": 0.0, "by_node": {n: 0.0 for n in NODES}})
+                    t["net"] += v["sum"]
+                    t["by_node"][node] += v["sum"]
+        for c, t in totals.items():
+            if losses is not None:
+                t["with_losses"] = sum(t["by_node"][n] * (1 + losses[n][y]["value"]) for n in NODES)
+            else:
+                del t["with_losses"]
+        out[y] = {"climate_columns": totals, "absent": absent}
+    return out
+
+
+def loss_factors(path: Path) -> dict:
+    """T39 transmission+distribution loss shares (fraction of net demand) for NODES, by label."""
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        rows = list(wb["T39"].iter_rows(min_row=1, max_row=80, max_col=6, values_only=True))
+    finally:
+        wb.close()
+    heads = [i for i, r in enumerate(rows) if r[1] == "Year"]          # labels sit in column B
+    units = [r for r in rows if r[1] == "Unit"]
+    if len(heads) != 1 or not units or "Net Demand" not in str(units[0][2]):
+        raise ValueError("T39: Year/Unit header rows not found in column B")
+    years = {str(v): j for j, v in enumerate(rows[heads[0]]) if isinstance(v, int)}
+    out = {}
+    for node in NODES:
+        hit = [i for i, r in enumerate(rows) if r[1] == node]
+        if len(hit) != 1:
+            raise ValueError(f"T39: node {node} found {len(hit)} times")
+        out[node] = {y: {"value": rows[hit[0]][j], "cell": f"T39!{_col(j + 1)}{hit[0] + 1}"} for y, j in years.items()}
+    return out
+
+
 # ---------- workbook readers (openpyxl, isolated env) ----------
 
 def pemmdb_hydro(z: ZipFile, node: str, year: int) -> dict:
@@ -360,6 +433,8 @@ def main(argv=None) -> int:
         e0_raw = Path((REPO / "local_only/lt/source-audit/latest-approved-batch.txt").read_text().strip())
         central_path, central_src = e0_verified(e0_raw, FUEL)
         cap_path, cap_src = e0_verified(e0_raw, CAPACITY)
+        meth_path, meth_src = e0_verified(e0_raw, METHODOLOGY)
+        losses = loss_factors(meth_path)
         central = fuel_prices(central_path, "NT", PRICE_YEARS)
         variants = {"high_economy": variant_prices(files["High-Economy.zip"][0], "High-Economy", "HEV"),
                     "low_economy": variant_prices(files["Low-Economy.zip"][0], "Low-Economy", "LEV")}
@@ -374,7 +449,8 @@ def main(argv=None) -> int:
         draft = {"kind": "e4_scenario_inputs_draft", "code_version": CODE_VERSION, "ready": False, "zone": "DE_LU",
                  "nodes": list(NODES), "extracted": date.today().isoformat(),
                  "attribution": ["TYNDP 2026 Scenarios (ENTSO-E/ENTSOG), CC BY 4.0", "Eurostat HICP (CC BY 4.0)"],
-                 "source_files": [s for _, s in files.values()] + [central_src, cap_src],
+                 "source_files": [s for _, s in files.values()] + [central_src, cap_src, meth_src],
+                 "loss_factors_t39": losses,
                  "storage_nodes": list(STORAGE_NODES), "hydro_capacity": hydro_capacity(cap_path),
                  "source_currency_basis": "real 2024 EUR (TYNDP methodology T5!B2)",
                  "fuel_and_co2_central": central, "fuel_and_co2_variants": variants,
@@ -384,6 +460,13 @@ def main(argv=None) -> int:
             draft["demand_central"] = demand(files["Demand.zip"][0], "Demand", CENTRAL_YEARS)
             draft["demand_high_economy"] = demand(files["High-Economy.zip"][0], "High-Economy", VARIANT_YEARS)
             draft["demand_low_economy"] = demand(files["Low-Economy.zip"][0], "Low-Economy", VARIANT_YEARS)
+            draft["demand_fixed_total"] = {"central": demand_totals(draft["demand_central"], losses)}
+            for k in ("high_economy", "low_economy"):
+                draft["demand_fixed_total"][k] = demand_totals(draft[f"demand_{k}"], losses, draft["demand_central"])
+            draft["demand_unit"] = ("MW per hour, so sums are MWh: by magnitude (DE00 market 2030 = 5.8e8; in kW it "
+                                    "would be 0.58 TWh for Germany). README: units may differ across datasets.")
+            draft["demand_open"] = ["whether the demand series already include T39 grid losses (both totals kept)",
+                                    "flexible EV charging, hybrid heat pumps, electrolysers: endogenous in TYNDP, not in the fixed files"]
         out = args.out or REPO / "local_only/lt/scenario-drafts" / f"e4-de-inputs-{date.today().strftime('%Y%m%d')}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(draft, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
