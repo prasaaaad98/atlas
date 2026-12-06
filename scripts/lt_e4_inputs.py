@@ -11,9 +11,12 @@ Aggregation: TYNDP nodes are summed per zone. Zone = country, except DE and LU w
 (DE00 + LUG1 demand, LUV1 Vianden storage; owner 2026-12-05/06). Within-country splits onto model
 buses are NOT made here (the scenario config builder uses the hindcast's own bus shares). Excluded
 nodes are listed with the reason.
-Rules (owner 2026-12-06): fixed demand = market + prosumer + fixed EV + BTM load; grid losses (T39)
-added; flexible EV charging, hybrid heat pumps and electrolysers left out (known limitation); grid
-connected wind/solar = TYNDP "Total" minus "dedicated" (off-grid, feeds electrolysers only).
+Rules: fixed demand = market + prosumer + fixed EV + BTM load, used as given (the NT+ KPI energy
+balance closes without a loss term, so T39 losses are already in or not modelled; adding them would
+double count; T39 totals kept for reference only); flexible EV charging, hybrid heat pumps and
+electrolysers left out (owner 2026-12-06, known limitation; sized from the KPI dashboard); grid
+connected wind/solar = TYNDP "Total" minus "dedicated" and "Shared RES" (KPI dashboard: shared RES
+produce 0 TWh electricity, they feed electrolysers). Every zone is checked against the NT+ KPI dashboard.
 
 Caller: `make lt-e4-inputs` (isolated PyPSA env: openpyxl, pyyaml). Pure helpers are imported by
 pipelines/tests/unit/test_lt_e4_inputs.py. Output: local_only/lt/scenario-drafts/e4-inputs-<date>.json
@@ -34,7 +37,8 @@ import yaml
 from lt_e4_fetch import latest_batch, verified
 
 REPO = Path(__file__).resolve().parents[1]
-CODE_VERSION = "lt-e4-inputs-2"
+CODE_VERSION = "lt-e4-inputs-3"
+KPI = "NT+_KPI_Dashboard.xlsx"
 COUNTRIES_FROM = REPO / "config/lt/pypsa/atlas-hist-year-2023-vre.yaml"   # the hindcast's country set
 ZONE_OF = {"DE": "DE_LU", "LU": "DE_LU"}                                    # other countries: zone = country
 STORAGE_NODES = ("LUV1",)                      # Vianden pumped storage, inside DE_LU (owner 2026-12-06)
@@ -225,15 +229,11 @@ def demand_totals(dem: dict, zones: dict[str, str], losses: dict | None = None, 
                     continue
                 missing = [n for n in t["by_node"] if n not in losses]
                 z["no_t39"].update(missing)
-                t["with_losses"] = None if missing else sum(v * (1 + losses[n][y]["value"]) for n, v in t["by_node"].items())
-                # Selected total (owner 2026-12-06: losses in). T39 covers only "countries where demand data is
-                # derived from the ETM" (its caption); a zone with no T39 row uses its series as given.
-                if not missing:
-                    t["selected"], t["selected_basis"] = t["with_losses"], "net + T39 losses"
-                elif len(missing) == len(t["by_node"]):
-                    t["selected"], t["selected_basis"] = t["net"], "as given (no T39 row: not ETM-derived per T39 caption)"
-                else:
-                    raise ValueError(f"{zone} {y}: T39 rows for some nodes only ({missing} missing)")
+                t["with_losses_reference"] = None if missing else sum(v * (1 + losses[n][y]["value"]) for n, v in t["by_node"].items())
+                # Selected total: the series as given. The NT+ KPI energy balance closes without a loss term
+                # (generation + net imports = demand + pumping + electrolysers + heat + batteries + EVs), so
+                # TYNDP uses these series unchanged; adding T39 losses would double count (2026-12-06).
+                t["selected"], t["selected_basis"] = t["net"], "as given (TYNDP NT+ energy balance has no loss term)"
             out.setdefault(zone, {})[y] = {"climate_columns": z["totals"], "absent": z["absent"],
                                            "nodes_without_t39": sorted(z["no_t39"])}
     return out
@@ -352,17 +352,16 @@ def _sum_labels(rows: dict, include: str, exclude: str = "\x00") -> float:
 
 
 def fleet_zone(nodes: dict) -> dict:
-    """Zone aggregate of node fleets (node -> pemmdb_node) for one year. Grid-connected = Total - dedicated."""
-    def one(label_total: str, dedicated: list[str], sheet: str) -> float:
+    """Zone aggregate of node fleets (node -> pemmdb_node) for one year. Grid-connected = Total - dedicated - shared."""
+    def one(label_total: str, tech: str, sheet: str) -> float:
         tot = sum(n[sheet].get(label_total, {"value": 0})["value"] for n in nodes.values())
-        ded = sum(v["value"] for n in nodes.values() for k, v in n[sheet].items() if any(d == k for d in dedicated))
-        return tot - ded
+        off = sum(v["value"] for n in nodes.values() for k, v in n[sheet].items()
+                  if tech in k and ("dedicated" in k or "Shared RES" in k))
+        return tot - off
     agg = {
-        "onshore_gw": one("Installed capacities Onshore wind Total(GW):", ["Installed capacities Onshore wind dedicated (GW):"], "wind"),
-        "offshore_gw": one("Installed capacities Offshore wind Total (GW):",
-                           ["Installed capacities Offshore wind dedicated - hub ready (GW):",
-                            "Installed capacities Offshore wind dedicated - radial (GW):"], "wind"),
-        "pv_gw": one("Installed capacities Photovoltaic (GW):", ["Installed capacities Photovoltaic dedicated (GW):"], "solar"),
+        "onshore_gw": one("Installed capacities Onshore wind Total(GW):", "Onshore wind", "wind"),
+        "offshore_gw": one("Installed capacities Offshore wind Total (GW):", "Offshore wind", "wind"),
+        "pv_gw": one("Installed capacities Photovoltaic (GW):", "Photovoltaic", "solar"),
         "battery_utility": {k: sum(n["battery"].get("battery_utility_scale", {}).get(k, 0) for n in nodes.values())
                             for k in ("discharge_mw", "charge_mw", "energy_mwh")},
         "battery_residential": {k: sum(n["battery"].get("battery_residential", {}).get(k, 0) for n in nodes.values())
@@ -527,6 +526,120 @@ def btm(path: Path, model: list[str]) -> dict:
         wb.close()
 
 
+def kpi_sheet(wb, cc: str) -> dict:
+    """One country sheet of the NT+ KPI dashboard: (section, carrier, label) -> {year: {ws: value}}, by label."""
+    rows = list(wb[cc].iter_rows(min_row=1, max_col=22, values_only=True))
+    years, ws = rows[2], rows[3]
+    if rows[2][2] != "I/R" or not str(ws[3]).startswith("WS"):
+        raise ValueError(f"KPI {cc}: header rows moved")
+    cols, cur = {}, None
+    for j in range(3, len(ws)):
+        if isinstance(years[j], int):
+            cur = years[j]
+        if ws[j]:
+            cols[j] = (str(cur), str(ws[j]))
+    out, section, carrier = {}, None, None
+    for r in rows[4:]:
+        a, b = r[0], r[1]
+        if a and b is None and r[2] is None:                 # section header, e.g. "Consumption [TWh]"
+            section, carrier = str(a).strip(), None
+            continue
+        if a:
+            carrier = str(a).strip()
+        if b is None or section is None:
+            continue
+        key = (section, carrier, str(b).strip())
+        if key in out:
+            raise ValueError(f"KPI {cc}: {key} twice")
+        out[key] = {}
+        for j, (y, w) in cols.items():
+            v = r[j] if j < len(r) else None
+            out[key].setdefault(y, {})[w] = v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return out
+
+
+def _kv(sheets: list[dict], key: tuple, y: str, w: str) -> float | None:
+    vals = [s.get(key, {}).get(y, {}).get(w) for s in sheets]
+    return None if all(v is None for v in vals) else sum(v or 0.0 for v in vals)
+
+
+def check_residuals(zone: str, year: str, demand_twh: dict, tol_twh: float = 0.01) -> None:
+    """Refuse a zone whose fixed demand differs from TYNDP's own (KPI) after the e-market fixed load."""
+    for w, v in demand_twh.items():
+        r = v["residual_after_supplement"]
+        if r is not None and abs(r) > tol_twh:
+            raise ValueError(f"{zone} {year} {w}: fixed demand differs from TYNDP's own by {r:+.3f} TWh "
+                             "after the e-market fixed load")
+
+
+def kpi_check(path: Path, model: list[str], fleet_zones: dict, dem: dict | None) -> dict:
+    """Compare each zone with TYNDP's own NT+ results: capacities, fixed demand, and size the flexible loads.
+
+    Records differences; never adjusts our values. Flexible load = KPI charging-station load minus our fixed
+    EV files, plus electrolyser and heat-pump electricity (the loads the first runs leave out).
+    """
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        by_zone: dict = {}
+        for cc in model:
+            if cc not in wb.sheetnames:
+                raise ValueError(f"KPI dashboard has no sheet for {cc}")
+            by_zone.setdefault(ZONE_OF.get(cc, cc), []).append(kpi_sheet(wb, cc))
+    finally:
+        wb.close()
+    cap = "Installed Capacity [GW]"
+    out = {}
+    for zone, sheets in by_zone.items():
+        for y in map(str, CENTRAL_YEARS):
+            wss = sorted({w for s in sheets for k, v in s.items() for w in v.get(y, {}) if w.startswith("WS")})
+            w0 = wss[0]
+            f = fleet_zones.get(zone, {}).get(y)
+            rec = {"climate_columns": wss}
+            if f:
+                kp = {"onshore_gw": _kv(sheets, (cap, "Electricity", "Wind Onshore"), y, w0),
+                      "offshore_gw": (_kv(sheets, (cap, "Electricity", "Wind Offshore Radial"), y, w0) or 0)
+                      + (_kv(sheets, (cap, "Electricity", "Wind Offshore Hub"), y, w0) or 0),
+                      "pv_gw": _kv(sheets, (cap, "Electricity", "Solar PV"), y, w0)}
+                rec["capacity"] = {k: {"ours": f[k], "kpi": kp[k], "diff": None if kp[k] is None else f[k] - kp[k]} for k in kp}
+            if dem is not None and y in dem:
+                rec["demand_twh"] = {}
+                for w in wss:
+                    ours_fixed, ours_ev = 0.0, 0.0
+                    for part, fpart in dem[y].items():
+                        if fpart.get("absent"):
+                            continue
+                        for node, nd in fpart["nodes"].items():
+                            if ZONE_OF.get(node[:2], node[:2]) != zone:
+                                continue
+                            v = sum(c["sum"] for c in nd["climate_columns"].values() if c["ws"] == w) / 1e6
+                            if part.startswith("EV_"):
+                                ours_ev += v
+                            else:
+                                ours_fixed += v
+                    kpi_fixed = _kv(sheets, ("Energy Balance [TWh]", "Electricity -", "Electricity Demand (Native + Fixed)"), y, w)
+                    # A fixed e-market load that no Demand.zip file holds (ES: 7.34 TWh in 2030) is taken from its
+                    # KPI cell as annual energy; the scenario uses annual energy only (hourly shape = weather year).
+                    supplement = _kv(sheets, ("Consumption [TWh]", "Electricity", "Fixed Load (Emarket)"), y, w) or 0.0
+                    residual = None if kpi_fixed is None else ours_fixed + supplement - kpi_fixed
+                    charging = (_kv(sheets, ("Consumption [TWh]", "Electricity", "Charging Station Load (Prosumer)"), y, w) or 0) \
+                        + (_kv(sheets, ("Consumption [TWh]", "Electricity", "Charging Station Load (E-Market)"), y, w) or 0)
+                    rec["demand_twh"][w] = {
+                        "ours_fixed_without_ev": ours_fixed, "kpi_native_plus_fixed": kpi_fixed,
+                        "diff": None if kpi_fixed is None else ours_fixed - kpi_fixed,
+                        "emarket_fixed_supplement": supplement, "residual_after_supplement": residual,
+                        "annual_selected_twh": ours_fixed + ours_ev + supplement,
+                        "ours_fixed_ev": ours_ev, "kpi_ev_charging": charging,
+                        "flexible_left_out": {"ev_flexible": charging - ours_ev,
+                                              "electrolysers": _kv(sheets, ("Energy Balance [TWh]", "Electricity -", "Electrolyzer Load"), y, w),
+                                              "heat": _kv(sheets, ("Energy Balance [TWh]", "Electricity -", "Heat Electrical Usage"), y, w)},
+                        "kpi_price_load_weighted_eur_mwh_real2024": _kv(sheets, ("Prices [€/MWh]", "Electricity", "Load-Weighted Average"), y, w)
+                        if len(sheets) == 1 else None}
+            check_residuals(zone, y, rec.get("demand_twh", {}))
+            out.setdefault(zone, {})[y] = rec
+    return out
+
+
 def variant_prices(path: Path, root: str, sheet: str) -> dict:
     from lt_e4_de_draft import fuel_prices
     member = f"{root}/TYNDP2026Scenarios_Fuel_CO2_Prices_{sheet}.xlsx"
@@ -561,6 +674,7 @@ def main(argv=None) -> int:
         files = {n: verified(raw, n) for n in ("Line-data.zip", "BTM-behind_the_meter.zip", "Hydro-Inflow.zip",
                                                "High-Economy.zip", "Low-Economy.zip", "hicp_annual_index.json",
                                                "hicp_monthly_index.json", "Demand.zip")}
+        files[KPI] = verified(latest_batch(KPI), KPI)      # its own follow-up fetch folder
         e0_raw = Path((REPO / "local_only/lt/source-audit/latest-approved-batch.txt").read_text().strip())
         central_path, central_src = e0_verified(e0_raw, FUEL)
         cap_path, cap_src = e0_verified(e0_raw, CAPACITY)
@@ -585,7 +699,9 @@ def main(argv=None) -> int:
                  "source_currency_basis": "real 2024 EUR (TYNDP methodology T5!B2)",
                  "fuel_and_co2_central": central, "fuel_and_co2_variants": variants, "currency": currency,
                  "fleet_nodes": fleet_nodes, "fleet_zones": fleet_zones,
-                 "fleet_rule": "grid-connected wind/solar = TYNDP Total minus dedicated (off-grid electrolyser supply)",
+                 "known_discrepancies": ["NO PV: PEMMDB e-market PV about 5 GW (NOS1/NOS2/NOM1...) but the NT+ KPI "
+                                         "dashboard lists no NO PV capacity; PEMMDB value kept (input database)"],
+                 "fleet_rule": "grid-connected wind/solar = TYNDP Total minus dedicated and Shared RES (both feed electrolysers; KPI dashboard)",
                  "grid": grid(files["Line-data.zip"][0], model), "btm": btm(files["BTM-behind_the_meter.zip"][0], model),
                  "hydro_inflow": hydro(files["Hydro-Inflow.zip"][0], model)}
         if not args.skip_demand:
@@ -599,10 +715,12 @@ def main(argv=None) -> int:
             draft["demand_fixed_total"] = {"central": demand_totals(draft["demand_central"], zones, losses)}
             for k in ("high_economy", "low_economy"):
                 draft["demand_fixed_total"][k] = demand_totals(draft[f"demand_{k}"], zones, losses, draft["demand_central"])
-            draft["demand_rule"] = ("fixed demand with T39 losses (owner 2026-12-06); flexible EV charging, hybrid heat "
-                                    "pumps, electrolysers left out (known limitation; NT+ KPI dashboard fetch to size them)")
+            draft["demand_rule"] = ("fixed demand as given (NT+ KPI energy balance has no loss term; T39 totals for reference "
+                                    "only); flexible EV charging, hybrid heat pumps, electrolysers left out (known limitation; "
+                                    "sized in kpi_check)")
             draft["demand_unit"] = ("MW per hour, so sums are MWh: by magnitude (DE00 market 2030 = 5.8e8; in kW it "
                                     "would be 0.58 TWh for Germany). README: units may differ across datasets.")
+        draft["kpi_check"] = kpi_check(files[KPI][0], model, fleet_zones, draft.get("demand_central"))
         out = args.out or REPO / "local_only/lt/scenario-drafts" / f"e4-inputs-{date.today().strftime('%Y%m%d')}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(draft, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")

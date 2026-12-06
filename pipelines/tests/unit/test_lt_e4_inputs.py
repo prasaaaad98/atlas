@@ -129,7 +129,7 @@ def run(*args):
                           capture_output=True, text=True, encoding="utf-8", cwd=REPO, timeout=900)
 
 
-SUBSET = "DE,LU,NO"          # every code path: DE_LU grouping, a multi-node zone, a zone without T39 rows
+SUBSET = "DE,LU,NO,ES"       # every code path: DE_LU grouping, multi-node NO without T39 rows, ES fixed-load supplement
 
 
 @pytest.fixture(scope="module")
@@ -143,9 +143,9 @@ def draft(raw, tmp_path_factory):
 
 
 def test_extraction_is_sourced_and_grouped_by_zone(draft):
-    assert draft["ready"] is False and draft["countries"] == ["DE", "LU", "NO"]
-    assert len(draft["source_files"]) == 11
-    assert draft["demand_nodes"] == {"DE00": "DE_LU", "LUG1": "DE_LU", "NOM1": "NO", "NON1": "NO",
+    assert draft["ready"] is False and draft["countries"] == ["DE", "LU", "NO", "ES"]
+    assert len(draft["source_files"]) == 12
+    assert draft["demand_nodes"] == {"DE00": "DE_LU", "ES00": "ES", "LUG1": "DE_LU", "NOM1": "NO", "NON1": "NO",
                                      "NOS1": "NO", "NOS2": "NO", "NOS3": "NO"}
     for y in ("2030", "2035", "2040", "2050"):
         b = draft["grid"][y]["DE00-LUG1"]
@@ -189,7 +189,7 @@ def test_variant_prices_are_read_from_their_own_sheets(draft):
     assert all(hi[y] > 1 > lo[y] for y in hi)                     # high above central above low, every year
 
 
-def test_fixed_demand_total_is_the_sum_of_parts_plus_t39_losses(draft):
+def test_fixed_demand_total_is_the_sum_of_parts_t39_for_reference(draft):
     dem, loss = draft["demand_central"]["2030"], draft["loss_factors_t39"]
     tot = draft["demand_fixed_total"]["central"]["DE_LU"]["2030"]
     assert loss["DE00"]["2030"]["cell"].startswith("T39!") and 0 < loss["DE00"]["2030"]["value"] < 0.2
@@ -197,8 +197,8 @@ def test_fixed_demand_total_is_the_sum_of_parts_plus_t39_losses(draft):
         by_node = {n: sum(dem[p]["nodes"][n]["climate_columns"][col]["sum"] for p in X.DEMAND_PARTS
                           if n in dem[p]["nodes"]) for n in ("DE00", "LUG1")}
         assert t["net"] == pytest.approx(sum(by_node.values()))
-        assert t["with_losses"] == pytest.approx(sum(v * (1 + loss[n]["2030"]["value"]) for n, v in by_node.items()))
-        assert t["selected"] == t["with_losses"] and t["selected_basis"] == "net + T39 losses"
+        assert t["with_losses_reference"] == pytest.approx(sum(v * (1 + loss[n]["2030"]["value"]) for n, v in by_node.items()))
+        assert t["selected"] == t["net"] and "no loss term" in t["selected_basis"]       # KPI: losses not added
     assert tot["absent"] == ["ELECTRICITY_PROSUMER_BEHIND_THE_METER_FIXED_LOAD/LUG1"]   # listed, not filled
     hi = draft["demand_fixed_total"]["high_economy"]["DE_LU"]["2035"]
     assert any("taken from central" in a for a in hi["absent"])                          # README 6: NT+ is the reference
@@ -208,7 +208,7 @@ def test_zone_without_t39_rows_uses_its_series_as_given(draft):
     no = draft["demand_fixed_total"]["central"]["NO"]["2030"]
     assert no["nodes_without_t39"] == ["NOM1", "NON1", "NOS1", "NOS2", "NOS3"]
     for t in no["climate_columns"].values():
-        assert t["with_losses"] is None and t["selected"] == t["net"] and "no T39 row" in t["selected_basis"]
+        assert t["with_losses_reference"] is None and t["selected"] == t["net"]
 
 
 def test_demand_totals_refuse_mixed_climate_columns(draft):
@@ -219,11 +219,32 @@ def test_demand_totals_refuse_mixed_climate_columns(draft):
         X.demand_totals(dem, {"DE00": "DE_LU", "LUG1": "DE_LU"})
 
 
-def test_partial_t39_coverage_in_a_zone_is_refused(draft):
-    dem = {"2030": draft["demand_central"]["2030"]}
-    losses = {"DE00": draft["loss_factors_t39"]["DE00"]}                     # LUG1 row removed
-    with pytest.raises(ValueError, match="T39 rows for some nodes only"):
-        X.demand_totals(dem, {"DE00": "DE_LU", "LUG1": "DE_LU"}, losses)
+def test_every_zone_matches_tyndps_own_results(draft):
+    """KPI dashboard (TYNDP's NT+ model results) vs our extraction: capacities and fixed demand per climate column."""
+    k = draft["kpi_check"]
+    for zone in ("DE_LU", "ES", "NO"):
+        for y in ("2030", "2035", "2040", "2050"):
+            cap = k[zone][y]["capacity"]
+            assert abs(cap["onshore_gw"]["diff"]) < 1e-3 and abs(cap["offshore_gw"]["diff"]) < 1e-3   # 1 MW: KPI rounding
+            if zone != "NO":                                              # NO PV: known discrepancy, recorded
+                assert abs(cap["pv_gw"]["diff"]) < 1e-3
+            for w, d in k[zone][y]["demand_twh"].items():
+                assert abs(d["residual_after_supplement"]) < 0.01
+    assert any("NO PV" in x for x in draft["known_discrepancies"])
+    es = next(iter(k["ES"]["2030"]["demand_twh"].values()))
+    assert es["emarket_fixed_supplement"] > 1 and abs(es["diff"] + es["emarket_fixed_supplement"]) < 0.01
+    de = next(iter(k["DE_LU"]["2030"]["demand_twh"].values()))
+    assert de["emarket_fixed_supplement"] == 0
+    assert de["flexible_left_out"]["ev_flexible"] > 0 and de["flexible_left_out"]["electrolysers"] > 0
+
+
+def test_residual_against_tyndp_is_refused(draft):
+    rec = json.loads(json.dumps(draft["kpi_check"]["DE_LU"]["2030"]["demand_twh"]))
+    X.check_residuals("DE_LU", "2030", rec)
+    w = next(iter(rec))
+    rec[w]["residual_after_supplement"] += 1.0                               # 1 TWh unexplained
+    with pytest.raises(ValueError, match="differs from TYNDP"):
+        X.check_residuals("DE_LU", "2030", rec)
 
 
 def test_missing_file_is_refused_and_nothing_written(raw, tmp_path):
