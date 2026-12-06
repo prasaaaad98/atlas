@@ -1,0 +1,13 @@
+# E4 follow-up fetch (OWNER-RUN, network): the TYNDP model-input README, which documents how the
+# Demand.zip components (market, prosumer, EV, behind-the-meter) combine. Owner decision 2026-12-06
+# ("go with all four recommendations"): fetch it rather than guess. Writes its own new folder
+# local_only/lt/raw/e4-<utc stamp>/; readers find each file by name (lt_e4_fetch.latest_batch).
+# Licence: TYNDP 2026 Scenarios, CC BY 4.0 ("TYNDP 2026 Scenarios").
+version: 1
+allowed_hosts: [2026-data.entsos-tyndp-scenarios.eu]
+max_total_bytes: 52428800          # 50 MiB
+max_file_bytes: 52428800
+files:
+  - name: README.docx
+    url: https://2026-data.entsos-tyndp-scenarios.eu/input/model-input/README.docx
+    why: definition of the demand components and how they add up to the modelled load (E4 finding 3)

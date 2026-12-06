@@ -28,7 +28,7 @@ LT_PY = REPO / "local_only/lt/pypsa-eur/.pixi/envs/default/python.exe"
 @pytest.fixture(scope="module")
 def raw():
     try:
-        d = F.latest_batch()
+        d = F.latest_batch("Demand.zip")
     except ValueError:
         pytest.skip("owner-run E4 fetch (make lt-e4-fetch) required")
     if len(list(d.glob("*.meta.json"))) < 8:
@@ -87,6 +87,17 @@ def test_column_stats_refuses_gaps_and_negatives(raw):
     assert X.column_stats(neg, allow_negative=True)["columns"][6]["min"] == -227.5
 
 
+def test_latest_batch_finds_the_folder_that_holds_the_file(tmp_path):
+    for stamp, names in (("e4-20261205T000000Z", ["Demand.zip"]), ("e4-20261206T000000Z", ["README.docx"])):
+        (tmp_path / stamp).mkdir()
+        for n in names:
+            (tmp_path / stamp / f"{n}.meta.json").write_text("{}", encoding="utf-8")
+    assert F.latest_batch("Demand.zip", tmp_path).name == "e4-20261205T000000Z"   # not hidden by the later fetch
+    assert F.latest_batch("README.docx", tmp_path).name == "e4-20261206T000000Z"
+    with pytest.raises(ValueError):
+        F.latest_batch("Hydro-Inflow.zip", tmp_path)
+
+
 def test_receipt_check_refuses_corrupted_and_failed_files(raw, tmp_path):
     for n in ("Line-data.zip", "Line-data.zip.meta.json"):
         shutil.copy(raw / n, tmp_path)
@@ -121,7 +132,7 @@ def draft(raw, tmp_path_factory):
 
 def test_full_extraction_is_sourced(draft):
     assert draft["ready"] is False and draft["nodes"] == ["DE00", "LUG1"]
-    assert len(draft["source_files"]) == 9 and all(s["sha256"].startswith("sha256:") or len(s["sha256"]) == 64
+    assert len(draft["source_files"]) == 10 and all(s["sha256"].startswith("sha256:") or len(s["sha256"]) == 64
                                                    for s in draft["source_files"])
     for y in ("2030", "2035", "2040", "2050"):
         assert "DE00-LUG1" in draft["grid"][y]                     # internal to DE_LU: excluded when summing
@@ -132,7 +143,20 @@ def test_full_extraction_is_sourced(draft):
             assert all(c["cells"].startswith(f"{node}!") and c["min"] >= 0 for c in m["climate_columns"].values())
     assert set(draft["demand_high_economy"]) == {"2035", "2040"} == set(draft["demand_low_economy"])
     assert set(draft["hydro"]["lu00_vs_lug1"].values()) == {"identical"}   # LUG1 only, never both
-    assert draft["currency"]["EA20"]["available"] is False
+    c = draft["currency"]
+    assert c["EA20"]["available"] is True and c["EA20"]["wanted_year"] == 2025 and c["EA20"]["basis"] == "annual average"
+    assert c["EA20_2026_check"]["available"] is False                # why the owner chose 2025 EUR
+
+
+def test_vianden_and_german_hydro_capacities_are_sourced(draft):
+    hc = draft["hydro_capacity"]
+    assert draft["storage_nodes"] == ["LUV1"] and set(hc) == {"DE00", "LUG1", "LUV1"}
+    for y in ("2030", "2035", "2040", "2050"):
+        v = hc["LUV1"][y]
+        assert v["member"].endswith(f"PEMMDB_LUV1_NationalTrends_{y}.xlsx")
+        turb = [r for k, r in v["rows"].items() if "Pure Pump Storage" in k and "turbining" in k]
+        assert len(turb) == 1 and turb[0]["value"] > 0 and turb[0]["cell"].startswith("Hydro!B")
+        assert hc["DE00"][y]["rows"], "DE00 hydro sheet read nothing"
 
 
 def test_variant_prices_are_read_from_their_own_sheets(draft):

@@ -8,7 +8,8 @@ column) and every file is checked against its fetch receipt before it is opened.
 What it does NOT decide (recorded as findings for the owner, not resolved silently):
   - which demand components add up to the modelled load (each component is reported separately);
   - how TYNDP's projected climate years map onto our historical weather years;
-  - the 2024 -> 2026 EUR factor when the HICP file has no 2026 data (reported as unavailable).
+  - a currency factor for a year the HICP file does not cover (reported as unavailable; the owner
+    chose real 2025 EUR on 2026-12-06 because the fetch ends at 2025-12).
 
 Caller: `make lt-e4-inputs` (isolated PyPSA env: openpyxl is pinned there). The pure helpers
 (hicp_*, hydro_csv_stats, column_stats) are imported by pipelines/tests/unit/test_lt_e4_inputs.py.
@@ -30,6 +31,8 @@ from lt_e4_fetch import latest_batch, verified
 REPO = Path(__file__).resolve().parents[1]
 CODE_VERSION = "lt-e4-inputs-1"
 NODES = ("DE00", "LUG1")                       # DE_LU = DE00 + LUG1 (owner 2026-12-05)
+STORAGE_NODES = ("LUV1",)                      # Vianden pumped storage, inside DE_LU (owner 2026-12-06)
+PEMMDB_YEARS = (2030, 2035, 2040, 2050)
 HYDRO_NODES = ("DE00", "LUG1", "LU00")         # LU00 read only to check it against LUG1
 CENTRAL_YEARS = (2030, 2035, 2040, 2050)       # target years in Demand.zip / Line-data / BTM
 VARIANT_YEARS = (2035, 2040)                   # the economic variants ship demand for these only
@@ -41,7 +44,7 @@ DEMAND_PARTS = ("ELECTRICITY_MARKET", "ELECTRICITY_PROSUMER", "EV_FIXED_LOAD_PRO
 GRID_HEAD = ("Border", "TY2026_2025TY Direct NTC (MW)", "TY2026_2025TY Indirect NTC (MW)",
              "Summary Direction 1", "Summary Direction 2")
 HICP_FROM = 2024                               # TYNDP values are real 2024 EUR (methodology T5!B2)
-HICP_WANTED = 2026                             # owner 2026-12-05: real 2026 EUR
+HICP_WANTED = 2025                             # owner 2026-12-06: real 2025 EUR (no 2026 HICP in the fetch)
 HICP_GEO = "EA20"                              # owner 2026-12-05: euro-area deflator; DE for comparison
 
 
@@ -147,6 +150,39 @@ def column_stats(rows, first_col: int = 3, allow_negative: bool = False) -> dict
 
 
 # ---------- workbook readers (openpyxl, isolated env) ----------
+
+def pemmdb_hydro(z: ZipFile, node: str, year: int) -> dict:
+    """Hydro sheet of one PEMMDB node workbook: every labelled capacity row (column A label, B value).
+
+    Read by label, never by position; rows stop at the first hourly block ("Date"). Empty sheets give {}.
+    """
+    member = f"PEMMDB_2.X/{year}/PEMMDB_{node}_NationalTrends_{year}.xlsx"
+    wb = _book(z.read(member))
+    try:
+        ws = wb["Hydro"]
+        rows = list(ws.iter_rows(min_row=1, max_row=80, max_col=2, values_only=True))
+        tags = [r[1] for r in rows[:10] if r[0] == "Market Node:"]
+        if tags != [node]:
+            raise ValueError(f"{member} Hydro: market node label gives {tags!r}, not [{node!r}]")
+        out = {}
+        for i, (a, b) in enumerate(rows[1:], start=2):
+            if a == "Date":
+                break
+            if isinstance(a, str) and a.strip() and isinstance(b, (int, float)) and not isinstance(b, bool):
+                label = " ".join(a.split())
+                if label in out:
+                    raise ValueError(f"{member} Hydro: label {label!r} twice")
+                if not math.isfinite(b) or b < 0:
+                    raise ValueError(f"{member} Hydro: {label!r} = {b!r}")
+                out[label] = {"value": b, "cell": f"Hydro!B{i}"}
+        return {"member": member, "rows": out}
+    finally:
+        wb.close()
+
+
+def hydro_capacity(path: Path) -> dict:
+    with ZipFile(path) as z:
+        return {node: {str(y): pemmdb_hydro(z, node, y) for y in PEMMDB_YEARS} for node in (*NODES, *STORAGE_NODES)}
 
 def _book(data: bytes):
     import openpyxl
@@ -315,14 +351,15 @@ def main(argv=None) -> int:
     p.add_argument("--skip-demand", action="store_true", help="faster run without the large demand workbooks")
     args = p.parse_args(argv)
     try:
-        from lt_e0_draft import FUEL, verified as e0_verified
+        from lt_e0_draft import CAPACITY, FUEL, verified as e0_verified
         from lt_e4_de_draft import fuel_prices
-        raw = args.raw_dir or latest_batch()
+        raw = args.raw_dir or latest_batch("Demand.zip")
         files = {n: verified(raw, n) for n in ("Line-data.zip", "BTM-behind_the_meter.zip", "Hydro-Inflow.zip",
                                                "High-Economy.zip", "Low-Economy.zip", "hicp_annual_index.json",
                                                "hicp_monthly_index.json", "Demand.zip")}
         e0_raw = Path((REPO / "local_only/lt/source-audit/latest-approved-batch.txt").read_text().strip())
         central_path, central_src = e0_verified(e0_raw, FUEL)
+        cap_path, cap_src = e0_verified(e0_raw, CAPACITY)
         central = fuel_prices(central_path, "NT", PRICE_YEARS)
         variants = {"high_economy": variant_prices(files["High-Economy.zip"][0], "High-Economy", "HEV"),
                     "low_economy": variant_prices(files["Low-Economy.zip"][0], "Low-Economy", "LEV")}
@@ -331,10 +368,14 @@ def main(argv=None) -> int:
         annual = json.loads(files["hicp_annual_index.json"][0].read_text(encoding="utf-8"))
         monthly = json.loads(files["hicp_monthly_index.json"][0].read_text(encoding="utf-8"))
         currency = {g: hicp_conversion(annual, monthly, g) for g in (HICP_GEO, "DE")}
+        currency["EA20_2026_check"] = hicp_conversion(annual, monthly, HICP_GEO, 2026)   # evidence for the 2025 choice
+        if not currency[HICP_GEO]["available"]:
+            raise ValueError(f"HICP {HICP_GEO} {HICP_WANTED} factor not available in the fetch")
         draft = {"kind": "e4_scenario_inputs_draft", "code_version": CODE_VERSION, "ready": False, "zone": "DE_LU",
                  "nodes": list(NODES), "extracted": date.today().isoformat(),
                  "attribution": ["TYNDP 2026 Scenarios (ENTSO-E/ENTSOG), CC BY 4.0", "Eurostat HICP (CC BY 4.0)"],
-                 "source_files": [s for _, s in files.values()] + [central_src],
+                 "source_files": [s for _, s in files.values()] + [central_src, cap_src],
+                 "storage_nodes": list(STORAGE_NODES), "hydro_capacity": hydro_capacity(cap_path),
                  "source_currency_basis": "real 2024 EUR (TYNDP methodology T5!B2)",
                  "fuel_and_co2_central": central, "fuel_and_co2_variants": variants,
                  "currency": currency, "grid": grid(files["Line-data.zip"][0]), "btm": btm(files["BTM-behind_the_meter.zip"][0]),

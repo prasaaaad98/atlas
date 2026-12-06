@@ -133,11 +133,15 @@ def verified(out_dir: Path, name: str) -> tuple[Path, dict]:
                   "fetched_utc": meta["finished_utc"]}
 
 
-def latest_batch(root: Path = RAW_ROOT) -> Path:
-    """Newest e4-<stamp> folder (stamps sort as time)."""
-    dirs = sorted(p for p in root.glob("e4-*") if p.is_dir())
+def latest_batch(require: str, root: Path = RAW_ROOT) -> Path:
+    """Newest e4-<stamp> folder that holds `require` (stamps sort as time).
+
+    Several requests write separate folders (e.g. the main batch and the README follow-up), so the
+    caller names the file it needs; a later fetch of other files never hides an earlier one.
+    """
+    dirs = sorted(p for p in root.glob("e4-*") if p.is_dir() and (p / f"{require}.meta.json").exists())
     if not dirs:
-        raise ValueError(f"no e4-<stamp> fetch folder under {root}")
+        raise ValueError(f"no e4-<stamp> fetch folder with {require} under {root}")
     return dirs[-1]
 
 

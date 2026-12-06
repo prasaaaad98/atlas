@@ -448,5 +448,7 @@ lt-e4-fetch-head: ## OWNER-RUN, network: sizes of the E4 inputs (config/lt/e4-fe
 	$(PY) scripts/lt_e4_fetch.py head
 lt-e4-fetch: ## OWNER-RUN, network: download the E4 inputs with caps and receipts into local_only/lt/raw/e4-<stamp>/
 	$(PY) scripts/lt_e4_fetch.py fetch
+lt-e4-fetch-readme: ## OWNER-RUN, network: the TYNDP model-input README (config/lt/e4-fetch-request-readme.yaml)
+	$(PY) scripts/lt_e4_fetch.py fetch --request config/lt/e4-fetch-request-readme.yaml
 lt-e4-inputs: ## Offline: Germany E4 inputs (demand, hydro, grid, BTM, variant prices, HICP) from the E4 fetch, with source cells
 	$(LT_PY) -X utf8 scripts/lt_e4_inputs.py
